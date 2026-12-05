@@ -1,2 +1,35 @@
 node_modules/
+
+# ------------------------------------------------------------
+# Desktop Agent runtime data (generated per machine, never commit)
+# Only these specific files are excluded; data/ itself is not ignored.
+# ------------------------------------------------------------
+
+# SQLite database + WAL/SHM journals (paired devices, hashed tokens,
+# command history, confirmation challenges)
 desktop-agent/data/adc.sqlite
+desktop-agent/data/adc.sqlite-wal
+desktop-agent/data/adc.sqlite-shm
+desktop-agent/data/adc.sqlite-journal
+
+# Per-machine identity (deviceId + Windows computer name)
+desktop-agent/data/device-identity.json
+# Legacy location of the same per-machine identity (migrated to data/ at startup)
+desktop-agent/src/config/device-identity.json
+
+# DPAPI-sealed installation master key used to HMAC tokens
+desktop-agent/data/adc-master.dpapi
+
+# TLS certificate and private key for the agent's HTTPS listener
+desktop-agent/data/tls/
+
+# Local environment overrides
+desktop-agent/.env
+desktop-agent/.env.*
+!desktop-agent/.env.example
+
+# Private keys / certificate stores anywhere in the agent
+*.key
+*.pem
+*.pfx
+*.p12
