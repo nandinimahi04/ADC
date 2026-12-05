@@ -5,7 +5,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test tests/backend.test.js"
+    "test": "node --test tests/backend.test.js tests/local-admin.test.js",
+    "open-ui": "node scripts/open-ui.js"
   },
   "keywords": [],
   "author": "",

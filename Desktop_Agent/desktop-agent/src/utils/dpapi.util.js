@@ -156,5 +156,6 @@ module.exports = {
     protectSecret,
     unprotectSecret,
     getOrCreateMasterKey,
-    clearMasterKeyCache
+    clearMasterKeyCache,
+    restrictFileAclToOwner
 };

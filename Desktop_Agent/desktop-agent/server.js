@@ -4,6 +4,8 @@ try {
     // .env loading is optional
 }
 
+const fs = require('fs');
+const path = require('path');
 const http = require('http');
 const https = require('https');
 const express = require('express');
@@ -17,6 +19,10 @@ const {
 const {
     initializeAuthSession
 } = require('./src/services/auth.service');
+
+const { initializeLocalAdmin } = require('./src/services/local-admin.service');
+const { dataDirectory } = require('./src/services/database.service');
+const { requireLocalhost, requireTls } = require('./src/middleware/auth.middleware');
 
 const {
     getCpuAndTempInfoAsync,
@@ -86,6 +92,7 @@ const adminRoutes = require('./src/routes/admin.routes');
 const fileRoutes = require('./src/routes/file.routes');
 const inputRoutes = require('./src/routes/input.routes');
 const confirmationRoutes = require('./src/routes/confirmation.routes');
+const localAuthRoutes = require('./src/routes/local-auth.routes');
 
 app.use('/pair', pairingRoutes);
 app.use('/system', systemRoutes);
@@ -98,12 +105,49 @@ app.use('/admin', adminRoutes);
 app.use('/files', fileRoutes);
 app.use('/input', inputRoutes);
 app.use('/confirm', confirmationRoutes);
+app.use('/local-auth', localAuthRoutes);
+
+// ============================================================
+// DESKTOP UI HOSTING (loopback + HTTPS only)
+// ============================================================
+// The built Angular Desktop UI is served from the agent's own HTTPS origin,
+// so the UI never talks to the agent over plain HTTP or across origins.
+
+const UI_DIRECTORY = path.resolve(
+    process.env.ADC_UI_DIR || path.join(__dirname, '..', 'desktop-ui', 'dist', 'desktop-ui', 'browser')
+);
+
+const uiRouter = express.Router();
+uiRouter.use(requireLocalhost);
+uiRouter.use(requireTls);
+uiRouter.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    res.set(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+        "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; " +
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    );
+    next();
+});
+uiRouter.use(express.static(UI_DIRECTORY, { index: 'index.html', redirect: false }));
+uiRouter.get(/.*/, (req, res) => {
+    const indexFile = path.join(UI_DIRECTORY, 'index.html');
+    if (!fs.existsSync(indexFile)) {
+        return res.status(404).json({
+            success: false,
+            message: 'Desktop UI is not built. Run "npm run build" in Desktop_Agent/desktop-ui.'
+        });
+    }
+    return res.sendFile(indexFile);
+});
+app.use('/ui', uiRouter);
 
 // ============================================================
 // ROOT STATUS ENDPOINT
 // ============================================================
 
-app.get('/', (req, res) => {
+function sendAgentStatus(req, res) {
     const uptimeSeconds = Math.floor(process.uptime());
 
     res.json({
@@ -119,7 +163,11 @@ app.get('/', (req, res) => {
         uptimeSeconds,
         startedAt: new Date(Date.now() - uptimeSeconds * 1000).toISOString()
     });
-});
+}
+
+app.get('/', sendAgentStatus);
+// Same public status under a path that does not collide with Desktop UI hosting.
+app.get('/status', sendAgentStatus);
 
 // ============================================================
 // HEALTH CHECK
@@ -278,6 +326,11 @@ if (require.main === module) {
         console.warn(`[SECURITY WARNING] ${runtimeTlsConfig.reason}`);
     }
 
+    if (runtimeTlsConfig.enabled) {
+        // Desktop UI launch links always use the HTTPS origin; never HTTP.
+        initializeLocalAdmin({ dataDirectory, origin: `https://localhost:${PORT}` });
+    }
+
     const recoveredSession = initializeAuthSession();
     if (recoveredSession) {
         console.log(
@@ -318,6 +371,11 @@ if (require.main === module) {
             `Network:   ${process.env.ADC_ALLOW_EXTERNAL === 'true' ? 'External allowed' : 'LAN-only enforced'}`
         );
         console.log(`Local: ${tlsConfig.protocol}://localhost:${PORT}`);
+        console.log(
+            runtimeTlsConfig.enabled
+                ? 'Desktop UI: run "npm run open-ui" on this laptop (HTTPS, single-use sign-in link)'
+                : 'Desktop UI: disabled - it requires HTTPS. Configure the TLS certificate (see README).'
+        );
         console.log('==========================================');
         console.log('');
     });
