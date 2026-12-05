@@ -408,10 +408,47 @@ async function detectNewlySpawnedProcesses(application, preExistingPids, spawned
     return [];
 }
 
+/*
+ * Before opening an application, minimize every open window (like Win+D/Win+M),
+ * so the newly opened window is the one in front.
+ * Set ADC_MINIMIZE_BEFORE_OPEN=false to turn this off.
+ */
+const MINIMIZE_ALL_SCRIPT = '(New-Object -ComObject Shell.Application).MinimizeAll()';
+const MINIMIZE_SETTLE_MS = 300;
+
+function shouldMinimizeBeforeOpen() {
+    return process.env.ADC_MINIMIZE_BEFORE_OPEN !== 'false';
+}
+
+/** Minimizes all windows on the desktop. Best effort: resolves false instead of failing. */
+function minimizeAllWindows(run = execFile) {
+    return new Promise(resolve => {
+        try {
+            run(
+                'powershell.exe',
+                ['-NoProfile', '-NonInteractive', '-Command', MINIMIZE_ALL_SCRIPT],
+                { windowsHide: true, timeout: 5000 },
+                error => resolve(!error)
+            );
+        } catch {
+            resolve(false);
+        }
+    });
+}
+
 async function openApplication(application) {
     assertWindows();
 
     const executable = await resolveExecutable(application);
+
+    let minimizedOthers = false;
+    if (shouldMinimizeBeforeOpen()) {
+        minimizedOthers = await minimizeAllWindows();
+        if (minimizedOthers) {
+            // Let the minimize animation finish so the new window opens on top of a clear desktop.
+            await new Promise(resolve => setTimeout(resolve, MINIMIZE_SETTLE_MS));
+        }
+    }
     const preExisting = await getMatchingRunningProcesses(application);
     const preExistingPids = new Set(preExisting.map(p => p.pid));
 
@@ -447,6 +484,7 @@ async function openApplication(application) {
         application,
         pid: trackedPids[0] || launched.pid,
         trackedPids,
+        minimizedOthers,
         message: `${DISPLAY_NAMES[application]} launch request was started.`
     };
 }
@@ -614,9 +652,160 @@ async function executeApplicationCommand(action, application) {
     }
 }
 
+/*
+ * Running applications and switching between them.
+ *
+ * Both use fixed PowerShell scripts. The only request value (process names
+ * for switching) is validated against a strict pattern and passed through
+ * an ADC_* environment variable, never pasted into the script.
+ */
+const LIST_WINDOWS_SCRIPT = [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    '$items = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } |',
+    '  Select-Object -First 100 Id, ProcessName, MainWindowTitle)',
+    'ConvertTo-Json -InputObject $items -Compress'
+].join('\n');
+
+const SWITCH_WINDOW_SCRIPT = [
+    'Add-Type -Namespace AdcWin -Name User32 -MemberDefinition @"',
+    '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);',
+    '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr h, int n);',
+    '[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr h);',
+    '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, System.UIntPtr e);',
+    '"@',
+    '$names = $env:ADC_PROCESS_NAMES -split ","',
+    '$p = Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1',
+    'if (-not $p) { Write-Output "NOT_FOUND"; exit 0 }',
+    '$h = $p.MainWindowHandle',
+    'if ([AdcWin.User32]::IsIconic($h)) { [void][AdcWin.User32]::ShowWindowAsync($h, 9) }',
+    // A short Alt key press lets a background process bring another window to the front.
+    '[AdcWin.User32]::keybd_event(0x12, 0, 0, [System.UIntPtr]::Zero)',
+    '[AdcWin.User32]::keybd_event(0x12, 0, 2, [System.UIntPtr]::Zero)',
+    '[void][AdcWin.User32]::SetForegroundWindow($h)',
+    'Write-Output ("OK|" + $p.Id + "|" + $p.ProcessName)'
+].join('\n');
+
+const PROCESS_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MAX_TITLE_LENGTH = 120;
+
+// Replaceable in tests so they never run PowerShell or touch real windows.
+const windowDeps = {
+    runPowerShell: (script, env) => require('../utils/powershell.util').runFixedPowerShell(script, env)
+};
+
+function appKeyForProcess(processName) {
+    const lower = String(processName || '').toLowerCase();
+    for (const [app, names] of Object.entries(EXPECTED_PROCESS_NAMES)) {
+        if (names.includes(lower)) return app;
+    }
+    return null;
+}
+
+function cleanWindowTitle(title) {
+    const value = String(title || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+    return value.length > MAX_TITLE_LENGTH ? `${value.slice(0, MAX_TITLE_LENGTH - 1)}…` : value;
+}
+
+/** Applications that have a visible window, one entry per process name. */
+async function listRunningApplications() {
+    assertWindows();
+    let raw;
+    try {
+        raw = await windowDeps.runPowerShell(LIST_WINDOWS_SCRIPT, {});
+    } catch (error) {
+        throw new HttpError(500, 'Unable to list running applications.');
+    }
+
+    let parsed;
+    try {
+        parsed = raw ? JSON.parse(raw) : [];
+    } catch {
+        throw new HttpError(500, 'Unable to read the list of running applications.');
+    }
+    if (!Array.isArray(parsed)) parsed = parsed ? [parsed] : [];
+
+    const byName = new Map();
+    for (const entry of parsed) {
+        const processName = String(entry?.ProcessName || '');
+        if (!PROCESS_NAME_PATTERN.test(processName)) continue;
+        const key = processName.toLowerCase();
+        const title = cleanWindowTitle(entry?.MainWindowTitle);
+        const existing = byName.get(key);
+        if (existing) {
+            existing.windows++;
+            continue;
+        }
+        const app = appKeyForProcess(processName);
+        byName.set(key, {
+            name: app ? DISPLAY_NAMES[app] : processName,
+            processName,
+            application: app,
+            title,
+            windows: 1
+        });
+    }
+
+    const applications = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return { applications, count: applications.length };
+}
+
+/**
+ * Brings a running application's window to the front.
+ * `application` is a supported app name or alias (chrome, vs code ...), or the
+ * process name exactly as GET /application/running reports it.
+ */
+async function switchToApplication(application) {
+    assertWindows();
+    if (typeof application !== 'string' || !application.trim()) {
+        throw new HttpError(400, 'application is required.');
+    }
+    const requested = application.trim();
+    const known = normalizeApplicationName(requested);
+
+    let processNames;
+    let label;
+    if (Object.prototype.hasOwnProperty.call(EXPECTED_PROCESS_NAMES, known)) {
+        processNames = EXPECTED_PROCESS_NAMES[known];
+        label = DISPLAY_NAMES[known];
+    } else if (PROCESS_NAME_PATTERN.test(requested)) {
+        processNames = [requested.replace(/\.exe$/i, '')];
+        label = processNames[0];
+    } else {
+        throw new HttpError(400, 'That is not a valid application name.');
+    }
+
+    let output;
+    try {
+        output = await windowDeps.runPowerShell(SWITCH_WINDOW_SCRIPT, {
+            ADC_PROCESS_NAMES: processNames.join(',')
+        });
+    } catch {
+        throw new HttpError(500, `Unable to switch to ${label}.`);
+    }
+
+    const line = String(output || '').trim().split(/\r?\n/).pop() || '';
+    if (!line.startsWith('OK|')) {
+        throw new HttpError(404, `${label} is not open (no window was found).`);
+    }
+    const [, pid, processName] = line.split('|');
+    recordHistory('switch', known || processName, 'success', `Switched to ${label}`);
+    return {
+        application: Object.prototype.hasOwnProperty.call(DISPLAY_NAMES, known) ? known : null,
+        processName: processName || processNames[0],
+        pid: Number(pid) || null,
+        message: `Switched to ${label}.`
+    };
+}
+
 module.exports = {
     DISPLAY_NAMES,
     EXPECTED_PROCESS_NAMES,
     normalizeApplicationName,
-    executeApplicationCommand
+    executeApplicationCommand,
+    resolveExecutable,
+    minimizeAllWindows,
+    shouldMinimizeBeforeOpen,
+    listRunningApplications,
+    switchToApplication,
+    _windowDeps: windowDeps
 };

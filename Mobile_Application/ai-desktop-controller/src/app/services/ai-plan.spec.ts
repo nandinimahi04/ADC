@@ -57,4 +57,54 @@ describe('ai-plan (phone-side AI plan validation)', () => {
     expect(describeIntent({ type: 'power', command: 'shutdown' })).toBe('Shut down the PC');
     expect(describeIntent({ type: 'delete_item', path: 'C:\\temp\\a.txt' })).toBe('Delete "C:\\temp\\a.txt"');
   });
+
+  it('accepts the Phase 1 tools from the command registry', () => {
+    expect(planToIntents([
+      { tool: 'browser', args: { action: 'go_to_tab', tab: 3 } },
+      { tool: 'browser', args: { action: 'refresh' } },
+      { tool: 'allowed_roots' },
+      { tool: 'device_info' }
+    ])).toEqual([
+      { type: 'browser', action: 'go_to_tab', tab: 3 },
+      { type: 'browser', action: 'refresh' },
+      { type: 'allowed_roots' },
+      { type: 'device_info' }
+    ]);
+    expect(planNeedsConfirmation([{ type: 'allowed_roots' }, { type: 'device_info' }])).toBeFalse();
+    expect(planNeedsConfirmation([{ type: 'browser', action: 'close_tab' }])).toBeTrue();
+  });
+
+  it('rejects tools that are not in the registry or have bad browser arguments', () => {
+    expect(planToIntents([{ tool: 'show_settings' }])).toBeNull();
+    expect(planToIntents([{ tool: 'ref', args: {} }])).toBeNull();
+    expect(planToIntents([{ tool: 'browser', args: { action: 'go_to_tab', tab: 9 } }])).toBeNull();
+    expect(planToIntents([{ tool: 'browser', args: { action: 'refresh', tab: 2 } }])).toBeNull();
+    expect(planToIntents([{ tool: 'browser', args: { action: 'open_url' } }])).toBeNull();
+    expect(planToIntents([{ tool: 'browser', args: { action: 'next_tab', url: 'https://x.test' } }])).toBeNull();
+  });
+
+  it('accepts the Phase 2 AI tools with strict arguments', () => {
+    expect(planToIntents([
+      { tool: 'list_apps' },
+      { tool: 'switch_app', args: { app: 'vscode' } },
+      { tool: 'search_files', args: { query: 'budget' } },
+      { tool: 'search_files', args: { query: 'tax', path: 'C:\\Users\\me\\Documents' } }
+    ])).toEqual([
+      { type: 'list_apps' },
+      { type: 'switch_app', app: 'vscode' },
+      { type: 'search_files', query: 'budget' },
+      { type: 'search_files', query: 'tax', path: 'C:\\Users\\me\\Documents' }
+    ]);
+    expect(planNeedsConfirmation([{ type: 'list_apps' }, { type: 'search_files', query: 'x' }])).toBeFalse();
+    expect(planNeedsConfirmation([{ type: 'switch_app', app: 'chrome' }])).toBeTrue();
+  });
+
+  it('rejects Phase 2 commands the AI may not propose, and bad arguments', () => {
+    expect(planToIntents([{ tool: 'switch_app', args: { app: 'powershell' } }])).toBeNull();
+    expect(planToIntents([{ tool: 'search_files', args: { query: '../secret' } }])).toBeNull();
+    expect(planToIntents([{ tool: 'search_files', args: { query: 'x', path: '..\\up' } }])).toBeNull();
+    for (const tool of ['open_website', 'web_search', 'copy_item', 'move_item', 'clipboard_read', 'clipboard_clear']) {
+      expect(planToIntents([{ tool, args: {} }])).withContext(tool).toBeNull();
+    }
+  });
 });

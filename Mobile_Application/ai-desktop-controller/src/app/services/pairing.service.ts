@@ -11,6 +11,7 @@ export interface DesktopPairingData {
   port: number;
   protocol?: 'http' | 'https';
   certFingerprint?: string | null;
+  pinRequired?: boolean;
   pairingToken: string;
   timestamp: string;
   expiresAt: string;

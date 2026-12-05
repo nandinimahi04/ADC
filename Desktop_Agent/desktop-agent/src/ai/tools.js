@@ -36,6 +36,8 @@ const FUNCTION_KEYS = Array.from({ length: 12 }, (_, i) => `f${i + 1}`);
 const KEYS = [...NAMED_KEYS, ...LETTERS, ...DIGITS, ...FUNCTION_KEYS];
 const COMBO_KEYS = [...MODIFIERS, ...KEYS];
 
+const BROWSER_ACTIONS = ['new_tab', 'close_tab', 'next_tab', 'previous_tab', 'go_to_tab', 'last_tab', 'refresh', 'back', 'forward'];
+
 const RISK_ORDER = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
 
 // Argument field types ------------------------------------------------------
@@ -57,7 +59,7 @@ const TOOLS = Object.freeze({
     open_app: { risk: 'MEDIUM', description: 'Open an allowed application', args: { app: enumOf(APPS) }, required: ['app'] },
     close_app: { risk: 'HIGH', description: 'Close an allowed application (unsaved work may be lost)', args: { app: enumOf(APPS) }, required: ['app'] },
     power: { risk: 'CRITICAL', description: 'Lock, sleep, restart or shut down the PC', args: { command: enumOf(POWER) }, required: ['command'] },
-    cleanup_temp: { risk: 'MEDIUM', description: 'Delete temporary files', args: {}, required: [] },
+    cleanup_temp: { risk: 'HIGH', description: 'Delete temporary files', args: {}, required: [] },
 
     battery: { risk: 'LOW', description: 'Read battery level', args: {}, required: [] },
     cpu: { risk: 'LOW', description: 'Read CPU usage', args: {}, required: [] },
@@ -65,9 +67,16 @@ const TOOLS = Object.freeze({
     memory: { risk: 'LOW', description: 'Read memory usage', args: {}, required: [] },
     system_info: { risk: 'LOW', description: 'Read system information', args: {}, required: [] },
     connection: { risk: 'LOW', description: 'Check the connection to the PC', args: {}, required: [] },
+    device_info: { risk: 'LOW', description: 'Show which PC this phone is connected to', args: {}, required: [] },
 
     type_text: { risk: 'MEDIUM', description: 'Type text at the cursor', args: { text: str(500, { allowNewlines: true }) }, required: ['text'] },
     press_key: { risk: 'MEDIUM', description: 'Press one key', args: { key: enumOf(KEYS) }, required: ['key'] },
+    browser: {
+        risk: 'MEDIUM',
+        description: 'Browser shortcut in the window in front; go_to_tab needs tab 1-8',
+        args: { action: enumOf(BROWSER_ACTIONS), tab: int(1, 8) },
+        required: ['action']
+    },
     key_combo: { risk: 'MEDIUM', description: 'Press a key combination, e.g. ["ctrl","c"]', args: { keys: keyArray() }, required: ['keys'] },
 
     mouse_move: {
@@ -80,7 +89,16 @@ const TOOLS = Object.freeze({
     mouse_click: { risk: 'MEDIUM', description: 'Click a mouse button', args: { button: enumOf(MOUSE_BUTTONS), double: bool() }, required: ['button'] },
     mouse_scroll: { risk: 'MEDIUM', description: 'Scroll', args: { direction: enumOf(SCROLL_DIRECTIONS), amount: int(1, 50) }, required: ['direction', 'amount'] },
 
+    list_apps: { risk: 'LOW', description: 'List applications that have an open window', args: {}, required: [] },
+    switch_app: { risk: 'MEDIUM', description: 'Bring an open application to the front', args: { app: enumOf(APPS) }, required: ['app'] },
     list_drives: { risk: 'LOW', description: 'List drives', args: {}, required: [] },
+    search_files: {
+        risk: 'LOW',
+        description: 'Find files or folders by name (allowed folders only; path optional)',
+        args: { query: str(100, FILE_NAME), path: str(260, WINDOWS_PATH) },
+        required: ['query']
+    },
+    allowed_roots: { risk: 'LOW', description: 'Show the folders the phone may access', args: {}, required: [] },
     list_dir: { risk: 'LOW', description: 'List a folder (allowed folders only)', args: { path: str(260, WINDOWS_PATH) }, required: ['path'] },
     open_file: { risk: 'MEDIUM', description: 'Open a file with its default app', args: { path: str(260, WINDOWS_PATH) }, required: ['path'] },
     create_folder: { risk: 'MEDIUM', description: 'Create a folder', args: { path: str(260, WINDOWS_PATH), name: str(255, FILE_NAME) }, required: ['path', 'name'] },

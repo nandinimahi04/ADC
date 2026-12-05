@@ -756,6 +756,264 @@ async function deleteItem(inputPath, { beforeDelete } = {}) {
     };
 }
 
+// ============================================================
+// SEARCH, COPY, MOVE (Phase 2)
+// Same rules as the other operations: allowed roots only, no symbolic
+// links or junctions, no sensitive or Desktop Agent files, never overwrite.
+// ============================================================
+
+const SEARCH_MAX_RESULTS = 50;
+const SEARCH_MAX_DEPTH = 6;
+const SEARCH_MAX_ENTRIES = 20000;
+const SEARCH_TIME_LIMIT_MS = 8000;
+const COPY_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+
+function validateSearchQuery(rawQuery) {
+    if (typeof rawQuery !== 'string' || !rawQuery.trim()) {
+        throw new HttpError(400, 'Search text is required.');
+    }
+    const query = rawQuery.trim();
+    if (query.length > 100) {
+        throw new HttpError(400, 'Search text is too long (100 characters maximum).');
+    }
+    if (/[\x00-\x1f\\/:*?"<>|]/.test(query)) {
+        throw new HttpError(400, 'Search text cannot contain \\ / : * ? " < > | or control characters.');
+    }
+    return query;
+}
+
+/**
+ * Finds files and folders whose name contains `query`, inside one allowed
+ * folder (or all of them). Bounded by depth, entries scanned, results and time.
+ */
+async function searchFiles(inputPath, rawQuery) {
+    const query = validateSearchQuery(rawQuery);
+    const needle = query.toLowerCase();
+
+    let scopes;
+    if (inputPath !== undefined && inputPath !== null && String(inputPath).trim()) {
+        const scope = await resolveCanonicalPath(inputPath);
+        let stat;
+        try {
+            stat = await fsp.lstat(scope);
+        } catch (error) {
+            throw mapFsError(error, 'Folder not found.');
+        }
+        if (stat.isSymbolicLink()) {
+            throw new HttpError(403, 'Symbolic links and junctions are not permitted.');
+        }
+        if (!stat.isDirectory()) {
+            throw new HttpError(400, 'Search location must be a folder.');
+        }
+        scopes = [scope];
+    } else {
+        scopes = getAllowedRoots();
+        if (scopes.length === 0) {
+            throw new HttpError(403, 'No allowed file directories are configured.');
+        }
+    }
+
+    const deadline = Date.now() + SEARCH_TIME_LIMIT_MS;
+    const items = [];
+    let scanned = 0;
+    let truncated = false;
+
+    const queue = scopes.map(dir => ({ dir, depth: 0 }));
+    while (queue.length > 0) {
+        if (items.length >= SEARCH_MAX_RESULTS || scanned >= SEARCH_MAX_ENTRIES || Date.now() > deadline) {
+            truncated = true;
+            break;
+        }
+        const { dir, depth } = queue.shift();
+        let entries;
+        try {
+            entries = await fsp.readdir(dir, { withFileTypes: true });
+        } catch {
+            continue; // inaccessible folder
+        }
+        for (const entry of entries) {
+            scanned++;
+            if (entry.isSymbolicLink()) continue;
+            const fullPath = path.win32.join(dir, entry.name);
+            if (isSensitivePath(fullPath)) continue;
+            let stat;
+            try {
+                stat = await fsp.lstat(fullPath);
+            } catch {
+                continue;
+            }
+            if (stat.isSymbolicLink()) continue;
+            const isDirectory = stat.isDirectory();
+            if (entry.name.toLowerCase().includes(needle)) {
+                items.push({
+                    name: entry.name,
+                    path: fullPath,
+                    type: isDirectory ? 'directory' : 'file',
+                    size: stat.isFile() ? stat.size : 0,
+                    modifiedAt: stat.mtime.toISOString()
+                });
+                if (items.length >= SEARCH_MAX_RESULTS) {
+                    truncated = true;
+                    break;
+                }
+            }
+            if (isDirectory && depth + 1 < SEARCH_MAX_DEPTH) {
+                queue.push({ dir: fullPath, depth: depth + 1 });
+            }
+        }
+    }
+
+    return { query, scope: scopes, items, truncated };
+}
+
+/** An existing, real folder inside the allowed roots. */
+async function resolveDestinationFolder(destination) {
+    if (typeof destination !== 'string' || !destination.trim()) {
+        throw new HttpError(400, 'Destination folder is required.');
+    }
+    const folder = await resolveCanonicalPath(destination);
+    assertNotAgentInternal(folder);
+    let stat;
+    try {
+        stat = await fsp.lstat(folder);
+    } catch (error) {
+        throw mapFsError(error, 'Destination folder not found.');
+    }
+    if (stat.isSymbolicLink()) {
+        throw new HttpError(403, 'Symbolic links and junctions are not permitted.');
+    }
+    if (!stat.isDirectory()) {
+        throw new HttpError(400, 'Destination must be a folder.');
+    }
+    return folder;
+}
+
+async function assertTargetFree(targetPath) {
+    try {
+        await fsp.lstat(targetPath);
+    } catch (error) {
+        if (error && error.code === 'ENOENT') return;
+        throw mapFsError(error, 'Unable to verify target path.');
+    }
+    throw new HttpError(409, `An item named ${getItemName(targetPath)} already exists in the destination folder.`);
+}
+
+/** Copies one file into a folder. Never overwrites; folders are not copied. */
+async function copyItem(inputPath, destination) {
+    const source = await resolveCanonicalPath(inputPath);
+    assertSafeForWriteOrOpen(source);
+    let stat;
+    try {
+        stat = await fsp.lstat(source);
+    } catch (error) {
+        throw mapFsError(error, 'File not found.');
+    }
+    if (stat.isSymbolicLink()) {
+        throw new HttpError(403, 'Copying symbolic links or junctions is forbidden.');
+    }
+    if (!stat.isFile()) {
+        throw new HttpError(400, 'Only files can be copied.');
+    }
+    if (stat.size > COPY_MAX_BYTES) {
+        throw new HttpError(413, 'Files larger than 2 GB cannot be copied remotely.');
+    }
+
+    const folder = await resolveDestinationFolder(destination);
+    const target = await resolveCanonicalPath(path.win32.join(folder, path.win32.basename(source)));
+    assertSafeForWriteOrOpen(target);
+    if (target.toLowerCase() === source.toLowerCase()) {
+        throw new HttpError(409, 'The file is already in that folder.');
+    }
+    await assertTargetFree(target);
+
+    const verifiedSource = await resolveCanonicalPath(source);
+    try {
+        await fsp.copyFile(verifiedSource, target, fs.constants.COPYFILE_EXCL);
+    } catch (error) {
+        if (error && error.code === 'EEXIST') {
+            throw new HttpError(409, `An item named ${getItemName(target)} already exists in the destination folder.`);
+        }
+        throw mapFsError(error, 'Unable to copy file.');
+    }
+
+    return {
+        sourcePath: verifiedSource,
+        path: target,
+        message: `${getItemName(verifiedSource)} copied to ${folder}`
+    };
+}
+
+/**
+ * Moves a file or folder into another folder. Never overwrites.
+ * `beforeMove(sourcePath, destinationFolder)` runs after all checks and
+ * before anything changes (used for the confirmation challenge).
+ */
+async function moveItem(inputPath, destination, { beforeMove } = {}) {
+    const source = await resolveCanonicalPath(inputPath);
+    assertSafeForWriteOrOpen(source);
+    assertNotAllowedRootSelf(source);
+    let stat;
+    try {
+        stat = await fsp.lstat(source);
+    } catch (error) {
+        throw mapFsError(error, 'Item not found.');
+    }
+    if (stat.isSymbolicLink()) {
+        throw new HttpError(403, 'Moving symbolic links or junctions is forbidden.');
+    }
+
+    const folder = await resolveDestinationFolder(destination);
+    const target = await resolveCanonicalPath(path.win32.join(folder, path.win32.basename(source)));
+    assertSafeForWriteOrOpen(target);
+    if (target.toLowerCase() === source.toLowerCase()) {
+        throw new HttpError(409, 'The item is already in that folder.');
+    }
+    if (stat.isDirectory() && isSubPathOrEqual(folder.toLowerCase(), source.toLowerCase())) {
+        throw new HttpError(400, 'A folder cannot be moved into itself.');
+    }
+    await assertTargetFree(target);
+
+    if (typeof beforeMove === 'function') {
+        beforeMove(source, folder);
+    }
+
+    const verifiedSource = await resolveCanonicalPath(source);
+    const verifiedTarget = await resolveCanonicalPath(target);
+    await assertTargetFree(verifiedTarget);
+
+    try {
+        await fsp.rename(verifiedSource, verifiedTarget);
+    } catch (error) {
+        if (error && error.code === 'EXDEV') {
+            if (!stat.isFile()) {
+                throw new HttpError(400, 'Folders cannot be moved between drives. Copy the files instead.');
+            }
+            try {
+                await fsp.copyFile(verifiedSource, verifiedTarget, fs.constants.COPYFILE_EXCL);
+                await fsp.unlink(verifiedSource);
+            } catch (copyError) {
+                throw mapFsError(copyError, 'Unable to move file.');
+            }
+        } else {
+            throw mapFsError(error, 'Unable to move item.');
+        }
+    }
+
+    const oldKey = verifiedSource.toLowerCase();
+    const opened = openedProcesses.get(oldKey);
+    if (opened) {
+        openedProcesses.delete(oldKey);
+        opened.path = verifiedTarget;
+        openedProcesses.set(verifiedTarget.toLowerCase(), opened);
+    }
+
+    return {
+        oldPath: verifiedSource,
+        path: verifiedTarget,
+        message: `${getItemName(verifiedSource)} moved to ${folder}`
+    };
+}
+
 module.exports = {
     cleanPath,
     validateItemName,
@@ -768,5 +1026,8 @@ module.exports = {
     closeFile,
     createFolder,
     renameItem,
-    deleteItem
+    deleteItem,
+    searchFiles,
+    copyItem,
+    moveItem
 };

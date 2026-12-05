@@ -254,14 +254,20 @@ export class PairDevicePage {
     }
 
     // ==========================================
-    // PROMPT FOR 6-DIGIT PAIRING PIN SHOWN ON DESKTOP
+    // PAIRING PIN: only if the desktop asks for it
+    // (ADC_PAIRING_REQUIRE_PIN=true). By default scanning
+    // the QR code is enough.
     // ==========================================
 
-    const pairingPin = await this.promptForPairingPin(
-      pairingData.deviceName || 'Desktop'
-    );
-    if (!pairingPin) {
-      return;
+    let pairingPin: string | undefined;
+    if (pairingData.pinRequired === true) {
+      const pin = await this.promptForPairingPin(
+        pairingData.deviceName || 'Desktop'
+      );
+      if (!pin) {
+        return;
+      }
+      pairingPin = pin;
     }
 
     // ==========================================

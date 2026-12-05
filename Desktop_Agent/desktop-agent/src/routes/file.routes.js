@@ -8,7 +8,10 @@ const {
     close,
     createFolder,
     rename,
-    remove
+    remove,
+    search,
+    copy,
+    move
 } = require('../controllers/file.controller');
 
 const {
@@ -32,5 +35,8 @@ router.post('/close', close);
 router.post('/folder', createFolder);
 router.post('/rename', rename);
 router.delete('/item', remove);
+router.get('/search', search);
+router.post('/copy', copy);
+router.post('/move', move);
 
 module.exports = router;

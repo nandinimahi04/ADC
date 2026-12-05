@@ -468,6 +468,22 @@ export class DesktopAgentService {
     });
   }
 
+  /** This phone's pairing record on the laptop (GET /device). */
+  async getDevice(): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/device', {
+      method: 'GET',
+      cache: 'no-store'
+    });
+  }
+
+  /** Desktop Agent settings, read-only (GET /settings). Changing them stays in the Desktop UI. */
+  async getSettings(): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/settings', {
+      method: 'GET',
+      cache: 'no-store'
+    });
+  }
+
   // ============================================================
   // LOCAL AI PLANNING (optional; runs on the laptop, never in the cloud)
   // ============================================================
@@ -489,10 +505,15 @@ export class DesktopAgentService {
   // SYSTEM MAINTENANCE & LOGS
   // ============================================================
 
-  async cleanupTempFiles(): Promise<DesktopResponse> {
+  /** Deletes temporary files on the laptop; needs a server-issued confirmation token. */
+  async cleanupTempFiles(confirmToken?: string): Promise<DesktopResponse> {
     try {
+      const token = await this.resolveConfirmToken(confirmToken, 'system.cleanup_temp', {});
       const result = await this.authedJsonFetch('/system/cleanup-temp', {
         method: 'POST',
+        headers: {
+          'X-ADC-Confirm-Token': token
+        },
         body: JSON.stringify({})
       });
 
@@ -609,6 +630,105 @@ export class DesktopAgentService {
     });
     await this.history.record('system', `delete:${path}`, 'success', result.message || '');
     return result;
+  }
+
+  /** Finds files and folders by name inside the allowed folders (GET /files/search). */
+  async searchFiles(query: string, path?: string): Promise<DesktopResponse> {
+    const params = new URLSearchParams({ query });
+    if (path) {
+      params.set('path', path);
+    }
+    return this.authedJsonFetch(`/files/search?${params.toString()}`, {
+      method: 'GET',
+      cache: 'no-store'
+    });
+  }
+
+  /** Copies a file into a folder; never overwrites (POST /files/copy). */
+  async copyItem(path: string, destination: string): Promise<DesktopResponse> {
+    const result = await this.authedJsonFetch('/files/copy', {
+      method: 'POST',
+      body: JSON.stringify({ path, destination })
+    });
+    await this.history.record('system', `copy:${path}`, 'success', result.message || '');
+    return result;
+  }
+
+  /** Moves a file or folder into a folder; needs a server confirmation (POST /files/move). */
+  async moveItem(path: string, destination: string, confirmToken?: string): Promise<DesktopResponse> {
+    const token = await this.resolveConfirmToken(confirmToken, 'files.move', {
+      path: path.trim(),
+      destination: destination.trim()
+    });
+    const result = await this.authedJsonFetch('/files/move', {
+      method: 'POST',
+      headers: {
+        'X-ADC-Confirm-Token': token
+      },
+      body: JSON.stringify({ path, destination })
+    });
+    await this.history.record('system', `move:${path}`, 'success', result.message || '');
+    return result;
+  }
+
+  // ============================================================
+  // BROWSER, RUNNING APPS AND CLIPBOARD
+  // ============================================================
+
+  /** Opens a website on the laptop. The laptop validates the address (POST /browser/open). */
+  async openWebsite(url: string, browser?: string): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/browser/open', {
+      method: 'POST',
+      body: JSON.stringify(browser ? { url, browser } : { url })
+    });
+  }
+
+  /** Starts a web search on the laptop (POST /browser/search). The query is not stored in history. */
+  async webSearch(query: string, engine?: string, browser?: string): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/browser/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, ...(engine ? { engine } : {}), ...(browser ? { browser } : {}) })
+    });
+  }
+
+  /** Applications with an open window (GET /application/running). */
+  async getRunningApplications(): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/application/running', {
+      method: 'GET',
+      cache: 'no-store'
+    });
+  }
+
+  /** Brings an open application to the front (POST /application/switch). */
+  async switchApplication(application: string): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/application/switch', {
+      method: 'POST',
+      body: JSON.stringify({ application })
+    });
+  }
+
+  /** Reads the laptop clipboard text; needs a server confirmation. Never written to history. */
+  async readClipboard(confirmToken?: string): Promise<DesktopResponse> {
+    const token = await this.resolveConfirmToken(confirmToken, 'clipboard.read', {});
+    return this.authedJsonFetch('/clipboard/read', {
+      method: 'POST',
+      headers: {
+        'X-ADC-Confirm-Token': token
+      },
+      body: JSON.stringify({})
+    });
+  }
+
+  /** Clears the laptop clipboard; needs a server confirmation. */
+  async clearClipboard(confirmToken?: string): Promise<DesktopResponse> {
+    const token = await this.resolveConfirmToken(confirmToken, 'clipboard.clear', {});
+    return this.authedJsonFetch('/clipboard/clear', {
+      method: 'POST',
+      headers: {
+        'X-ADC-Confirm-Token': token
+      },
+      body: JSON.stringify({})
+    });
   }
 
   // ============================================================

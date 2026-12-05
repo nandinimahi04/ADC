@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test tests/backend.test.js tests/local-admin.test.js tests/ai.test.js tests/docker-compose.test.js",
+    "test": "node --test tests/backend.test.js tests/phase2.test.js tests/local-admin.test.js tests/ai.test.js tests/docker-compose.test.js",
     "open-ui": "node scripts/open-ui.js"
   },
   "keywords": [],

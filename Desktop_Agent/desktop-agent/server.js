@@ -94,6 +94,8 @@ const inputRoutes = require('./src/routes/input.routes');
 const confirmationRoutes = require('./src/routes/confirmation.routes');
 const localAuthRoutes = require('./src/routes/local-auth.routes');
 const aiRoutes = require('./src/routes/ai.routes');
+const browserRoutes = require('./src/routes/browser.routes');
+const clipboardRoutes = require('./src/routes/clipboard.routes');
 
 app.use('/pair', pairingRoutes);
 app.use('/system', systemRoutes);
@@ -108,6 +110,8 @@ app.use('/input', inputRoutes);
 app.use('/confirm', confirmationRoutes);
 app.use('/local-auth', localAuthRoutes);
 app.use('/ai', aiRoutes);
+app.use('/browser', browserRoutes);
+app.use('/clipboard', clipboardRoutes);
 
 // ============================================================
 // DESKTOP UI HOSTING (loopback + HTTPS only)

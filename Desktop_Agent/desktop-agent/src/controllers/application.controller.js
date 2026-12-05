@@ -1,7 +1,9 @@
 const {
     DISPLAY_NAMES,
     normalizeApplicationName,
-    executeApplicationCommand
+    executeApplicationCommand,
+    listRunningApplications,
+    switchToApplication
 } = require('../services/application.service');
 
 const {
@@ -62,6 +64,28 @@ async function executeApplication(req, res) {
     }
 }
 
+async function listRunning(req, res) {
+    try {
+        const result = await listRunningApplications();
+        return res.json({ success: true, data: result });
+    } catch (error) {
+        return sendError(res, error, 'Unable to list running applications', 500);
+    }
+}
+
+async function switchApplication(req, res) {
+    try {
+        const body = getObjectBody(req);
+        const application = requireNonEmptyString(body.application, 'application', 64);
+        const result = await switchToApplication(application);
+        return res.json({ success: true, message: result.message, data: result });
+    } catch (error) {
+        return sendError(res, error, 'Unable to switch application', 500);
+    }
+}
+
 module.exports = {
-    executeApplication
+    executeApplication,
+    listRunning,
+    switchApplication
 };

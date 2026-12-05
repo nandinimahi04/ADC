@@ -148,7 +148,9 @@ async function pairAndGetToken() {
     const pairRes = await request('POST', '/pair', { body: {} });
     assert.equal(pairRes.status, 200);
     const { pairingData, pairingPin } = pairRes.body.data;
-    assert.match(String(pairingPin), /^\d{6}$/);
+    // Default: scanning the QR code is enough, no PIN is issued or needed.
+    assert.equal(pairingPin, undefined);
+    assert.equal(pairingData.pinRequired, undefined);
 
     const verifyRes = await request('POST', '/pair/verify', {
         body: {
@@ -632,8 +634,22 @@ test('Temp cleanup handles files and skips symlinks safely', async () => {
     delete process.env.SystemRoot;
 
     try {
+        // A phone needs a server-issued confirmation token for temp cleanup.
+        const unconfirmed = await request('POST', '/system/cleanup-temp', { headers: auth, body: {} });
+        assert.equal(unconfirmed.status, 403);
+        assert.equal(fs.existsSync(tempFile), true);
+
+        const wrongOperation = await issueConfirmToken(accessToken, 'logs.clear', {});
+        const mismatched = await request('POST', '/system/cleanup-temp', {
+            headers: { ...auth, 'X-ADC-Confirm-Token': wrongOperation },
+            body: {}
+        });
+        assert.equal(mismatched.status, 403);
+        assert.equal(fs.existsSync(tempFile), true);
+
+        const confirmToken = await issueConfirmToken(accessToken, 'system.cleanup_temp', {});
         const res = await request('POST', '/system/cleanup-temp', {
-            headers: auth,
+            headers: { ...auth, 'X-ADC-Confirm-Token': confirmToken },
             body: {}
         });
         assert.equal(res.status, 200);
@@ -775,7 +791,7 @@ test('Token hashing, DPAPI sealing, token rotation, and idle timeout enforcement
     }
 });
 
-test('Pairing PIN verification and persistent brute-force lockout', async () => {
+test('QR-only pairing (default): wrong or reused tokens are rejected and still lead to the lockout', async () => {
     resetAllRateLimiters();
     dbService.resetPairingAttempts();
 
@@ -783,6 +799,50 @@ test('Pairing PIN verification and persistent brute-force lockout', async () => 
         const pairRes = await request('POST', '/pair', { body: {} });
         assert.equal(pairRes.status, 200);
         const { pairingData } = pairRes.body.data;
+
+        const ok = await request('POST', '/pair/verify', {
+            body: { deviceId: pairingData.deviceId, pairingToken: pairingData.pairingToken, deviceName: 'QR Phone' }
+        });
+        assert.equal(ok.status, 200);
+
+        // The same QR code cannot be used twice.
+        const reused = await request('POST', '/pair/verify', {
+            body: { deviceId: pairingData.deviceId, pairingToken: pairingData.pairingToken, deviceName: 'Copy Phone' }
+        });
+        assert.equal(reused.status, 401);
+
+        const fresh = await request('POST', '/pair', { body: {} });
+        const freshData = fresh.body.data.pairingData;
+        for (let i = 0; i < 4; i++) {
+            const guess = await request('POST', '/pair/verify', {
+                body: { deviceId: freshData.deviceId, pairingToken: 'f'.repeat(48), deviceName: 'Guess Phone' }
+            });
+            assert.ok(guess.status === 401 || guess.status === 429);
+        }
+
+        // Even the correct token is refused while locked out.
+        resetAllRateLimiters();
+        const locked = await request('POST', '/pair/verify', {
+            body: { deviceId: freshData.deviceId, pairingToken: freshData.pairingToken, deviceName: 'Locked Phone' }
+        });
+        assert.equal(locked.status, 429);
+    } finally {
+        resetAllRateLimiters();
+        dbService.resetPairingAttempts();
+    }
+});
+
+test('Pairing PIN (opt-in with ADC_PAIRING_REQUIRE_PIN=true) verification and persistent brute-force lockout', async () => {
+    resetAllRateLimiters();
+    dbService.resetPairingAttempts();
+    process.env.ADC_PAIRING_REQUIRE_PIN = 'true';
+
+    try {
+        const pairRes = await request('POST', '/pair', { body: {} });
+        assert.equal(pairRes.status, 200);
+        const { pairingData } = pairRes.body.data;
+        assert.match(String(pairRes.body.data.pairingPin), /^\d{6}$/);
+        assert.equal(pairingData.pinRequired, true);
 
         // Missing PIN rejected
         const missingPin = await request('POST', '/pair/verify', {
@@ -820,6 +880,7 @@ test('Pairing PIN verification and persistent brute-force lockout', async () => 
         assert.equal(lockedRes.status, 429);
         assert.ok(Number(lockedRes.headers['retry-after']) >= 1);
     } finally {
+        delete process.env.ADC_PAIRING_REQUIRE_PIN;
         resetAllRateLimiters();
         dbService.resetPairingAttempts();
     }
@@ -1260,4 +1321,71 @@ test('Device-scoped revocation disconnects target controller without revoking ot
         headers: { Authorization: `Bearer ${sessB.accessToken}` }
     });
     assert.equal(bAfter.status, 200);
+});
+
+test('QR code advertises the Wi-Fi/Ethernet address, not WSL/Docker/VPN adapters', () => {
+    const { getLocalIPAddress } = require('../src/utils/network.util');
+    const v4 = (address) => [{ family: 'IPv4', internal: false, address }];
+    const interfaces = {
+        'vEthernet (WSL (Hyper-V firewall))': v4('172.29.144.1'),
+        'vEthernet (Default Switch)': v4('172.20.0.1'),
+        'Loopback Pseudo-Interface 1': [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
+        'Wi-Fi': v4('10.255.93.146')
+    };
+    assert.equal(getLocalIPAddress(interfaces, ''), '10.255.93.146');
+    assert.equal(getLocalIPAddress({ Ethernet: v4('192.168.1.20'), 'vEthernet (WSL)': v4('172.29.144.1') }, ''), '192.168.1.20');
+    // Only a virtual adapter: still better than nothing.
+    assert.equal(getLocalIPAddress({ 'vEthernet (WSL)': v4('172.29.144.1') }, ''), '172.29.144.1');
+    // Link-local is skipped when a real address exists.
+    assert.equal(getLocalIPAddress({ 'Ethernet 2': v4('169.254.10.1'), 'Wi-Fi': v4('192.168.0.5') }, ''), '192.168.0.5');
+    // Manual override.
+    assert.equal(getLocalIPAddress(interfaces, '192.168.50.7'), '192.168.50.7');
+    assert.equal(getLocalIPAddress({}, ''), '127.0.0.1');
+});
+
+test('Opening an application first minimizes all windows (opt-out with ADC_MINIMIZE_BEFORE_OPEN=false)', async () => {
+    assert.equal(appService.shouldMinimizeBeforeOpen(), true);
+    process.env.ADC_MINIMIZE_BEFORE_OPEN = 'false';
+    try {
+        assert.equal(appService.shouldMinimizeBeforeOpen(), false);
+    } finally {
+        delete process.env.ADC_MINIMIZE_BEFORE_OPEN;
+    }
+
+    const calls = [];
+    const ok = await appService.minimizeAllWindows((file, args, options, callback) => {
+        calls.push({ file, args, options });
+        callback(null, '', '');
+    });
+    assert.equal(ok, true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].file, 'powershell.exe');
+    assert.ok(calls[0].args.includes('-NoProfile'));
+    assert.match(calls[0].args[calls[0].args.length - 1], /Shell\.Application\)\.MinimizeAll\(\)$/);
+    assert.equal(calls[0].options.windowsHide, true);
+
+    // A failure to minimize never blocks opening the application.
+    assert.equal(await appService.minimizeAllWindows((f, a, o, cb) => cb(new Error('no shell'))), false);
+    assert.equal(await appService.minimizeAllWindows(() => { throw new Error('spawn failed'); }), false);
+});
+
+test('Every Desktop Agent route in the phone chat command registry exists and requires authentication', async () => {
+    const registryPath = path.join(__dirname, '..', '..', '..', 'Mobile_Application', 'ai-desktop-controller',
+        'src', 'app', 'services', 'chat', 'command-registry.ts');
+    const source = fs.readFileSync(registryPath, 'utf8');
+    const routes = new Set();
+    for (const match of source.matchAll(/'(GET|POST|PUT|DELETE) (\/[a-z0-9/_-]*)'/g)) {
+        routes.add(`${match[1]} ${match[2]}`);
+    }
+    assert.ok(routes.size >= 20, `expected the registry to list routes, found ${routes.size}`);
+
+    resetAllRateLimiters();
+    for (const route of routes) {
+        const [method, routePath] = route.split(' ');
+        const res = await request(method, routePath, method === 'GET' || method === 'DELETE' ? {} : { body: {} });
+        // Unknown routes answer 404; known ones must refuse an unauthenticated phone.
+        assert.notEqual(res.status, 404, `${route} does not exist on the Desktop Agent`);
+        assert.equal(res.status, 401, `${route} must require authentication (got ${res.status})`);
+    }
+    resetAllRateLimiters();
 });

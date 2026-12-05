@@ -17,14 +17,22 @@ const OPERATION_RISK = {
     'application.close': 'HIGH',
     'files.close': 'HIGH',
     'logs.clear': 'HIGH',
+    'system.cleanup_temp': 'HIGH',
+    'files.move': 'HIGH',
+    'clipboard.read': 'HIGH',
+    'clipboard.clear': 'HIGH',
     'application.open': 'MEDIUM',
+    'application.switch': 'MEDIUM',
     'files.open': 'MEDIUM',
     'files.mkdir': 'MEDIUM',
     'files.rename': 'MEDIUM',
-    'system.cleanup_temp': 'MEDIUM',
+    'files.copy': 'MEDIUM',
+    'browser.open': 'MEDIUM',
     'system.info': 'LOW',
     'files.list': 'LOW',
     'files.drives': 'LOW',
+    'files.search': 'LOW',
+    'application.list': 'LOW',
     'logs.read': 'LOW',
     'input.keyboard': 'LOW',
     'input.mouse': 'LOW'
@@ -64,8 +72,12 @@ function stableSortValue(value) {
 
 function normalizeOperationArgs(operation, args) {
     const raw = args && typeof args === 'object' && !Array.isArray(args) ? { ...args } : {};
-    if (operation && operation.startsWith('files.') && typeof raw.path === 'string' && raw.path.trim()) {
-        raw.path = raw.path.trim().replace(/\//g, '\\').toLowerCase();
+    if (operation && operation.startsWith('files.')) {
+        for (const key of ['path', 'destination']) {
+            if (typeof raw[key] === 'string' && raw[key].trim()) {
+                raw[key] = raw[key].trim().replace(/\//g, '\\').toLowerCase();
+            }
+        }
     }
     return raw;
 }
