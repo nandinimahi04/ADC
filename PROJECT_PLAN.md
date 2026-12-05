@@ -123,7 +123,7 @@ Spec tests: the whole suite failed to compile because `dashboard.component.spec.
 - ✅ Phase 1/1.1 work committed in Phase 0 (8 logical commits on `main`, not pushed). Pre-commit snapshot kept on local branch `backup/pre-phase0-2026-12-05`.
 - ✅ Agent runtime files in `data/` (SQLite + WAL/SHM, device identity, DPAPI key, TLS key) are git-ignored by exact name; the per-machine `src/config/device-identity.json` is no longer tracked.
 - ✅ `README.md` written (setup, TLS for development, configuration, tests).
-- Dev machine: the Ollama CLI is present but the server was not running. `D:\ADC_Models` does not exist. No models downloaded.
+- Dev machine (inspected 2026-12-05, Phase 2): Intel i5-12450HX (8 cores / 12 threads), **11.7 GB RAM** (≈2 GB free in normal use), **NVIDIA RTX 2050 4 GB** (CUDA 8.6, driver 581.86) + Intel UHD 770, WSL 2.7.14 with Ubuntu (WSL 2, stopped), hypervisor present. **Docker Desktop is not installed.** **C: has only ~2 GB free** (D: ~111 GB). Ollama 0.34.0 is installed natively with `llama3.2` (3B, 2.0 GB) and `llama3` (8B, 4.7 GB) already on disk under `%USERPROFILE%\.ollama\models` (downloaded before this project phase; nothing was downloaded in Phase 2). Hardware tier: **mid**.
 
 ---
 
@@ -155,7 +155,9 @@ Rules:
 
 ---
 
-## 5. Ollama integration architecture (⬜ planned)
+## 5. Ollama integration architecture (🟡 Phase 2: core implemented)
+
+Implemented in Phase 2 (2026-12-05): `src/ai/` — `models.catalog.js` (verified models only), `tools.js` (allowlist + risk), `plan.schema.js` (strict validator + Ollama `format` schema), `hardware.js` (tiers), `providers/ollama.provider.js` (loopback-only, never pulls, structured output, temperature 0), `providers/none.provider.js`, `ai.service.js`; routes `GET /ai/status` and `POST /ai/plan` (no `/v1` prefix yet — that is the Phase 3 API versioning item). The phone (`ai-plan.ts`, `chat-engine.service.ts`) maps plans onto the rule-based `Intent` types and executes them through the existing typed routes after the user says "yes". Docker Compose for an optional Ollama container: `docker/compose.yaml`. Not yet: summariser, `GET /ai/models`, model install/verify from the Desktop UI, Ajv (the validator is hand-written, no new dependency), one repair retry (a bad plan is discarded instead), `/v1/tasks` task engine. The table below is the original design.
 
 ### 5.1 Layers on the agent
 
@@ -234,9 +236,22 @@ Selection criteria, scored on a fixed evaluation set (`tests/ai-eval/*.json`, ~1
 4. Confirm licenses of ADC's runtime dependencies, especially `@nut-tree-fork/nut-js` and its native libraries.
 5. Speech recognition: confirm whether Android on-device recognition for `hi-IN` / `mr-IN` works offline on typical phones, or silently uses Google's online service (privacy and offline impact).
 
+### 6.5 Written review: Llama 3.2 3B (Phase 2, 2026-12-05)
+
+Reviewed from the licence and policy texts bundled with the installed Ollama model (`llama3.2:latest`, layers `sha256:fcc5a6be…` = LLAMA 3.2 COMMUNITY LICENSE AGREEMENT, release 2024-09-25; `sha256:a70ff7e5…` = Llama 3.2 Acceptable Use Policy).
+
+- Commercial use and free redistribution of a product **are permitted**. Conditions: if Llama materials are distributed, include the licence and prominently display "Built with Llama"; follow the Acceptable Use Policy; products above 700 million monthly active users need a separate licence.
+- The EU clause in the policy applies only to the **multimodal** Llama 3.2 models; the 3B model is text-only.
+- ADC does not redistribute weights (users pull them into their own Ollama), but the app shows "Built with Llama" next to every AI plan and in the Desktop UI to be safe.
+- Verdict: **allowed, opt-in only**, consistent with §6.1 — it is a custom (non-OSI) licence, so `defaultEligible: false`; `ADC_AI_MODEL` has no default and the tier recommendation never suggests it.
+- `llama3` (8B, also on disk) is **not** in the catalogue: 4.7 GB does not fit the 4 GB GPU and RAM is tight on this machine.
+- Default-eligible (Apache-2.0 / MIT) candidates from §6.3 still need a download approval before they can be evaluated and added.
+
 ---
 
-## 7. Hardware compatibility strategy (⬜ planned)
+## 7. Hardware compatibility strategy (🟡 tiers implemented in Phase 2)
+
+Implemented: `src/ai/hardware.js` — RAM (`os.totalmem`), CPU threads, NVIDIA GPU/VRAM via `nvidia-smi` (no shell, 5 s timeout). basic: < 8 GB RAM and no ≥ 4 GB GPU; mid: ≥ 8 GB RAM or ≥ 4 GB VRAM; high: ≥ 16 GB RAM and ≥ 8 GB VRAM. Not yet: AVX2 and free-disk checks, calibration run, free-RAM guard before loading. Measured on the dev machine (mid tier, RTX 2050): llama3.2 3B ran on CUDA; first plan 1.6–8.5 s (model load), then a median of ~0.8 s per plan.
 
 The agent never assumes hardware. At first run and when the AI settings page opens, the profiler measures the machine. The wizard then runs a **30-second calibration** (one plan prompt) with the chosen model, and keeps that model only if it meets the latency target.
 
@@ -283,12 +298,16 @@ QR pairing with short-lived codes, PIN, unique per-laptop credentials, hashed to
 | No automatic TLS certificate; agent silently falls back to HTTP | Generate a self-signed cert on first run (installer or agent), key protected by ACL/DPAPI, fingerprint in QR. Refuse to start pairing without TLS in release builds | 0 / 6 |
 | Unversioned API | `/v1` prefix (keep old paths as aliases for one release), `GET /v1/version` with capabilities | 3 |
 | Laptop-side `command_history` stores commands and messages indefinitely | Retention setting (default 30 days), never store typed text or file contents, "clear on laptop" control | 3 |
-| Debug build artefacts (`android/app/src/debug/`) | Debug source set allows cleartext; it is not merged into release builds. Verify on the release APK manifest when release signing exists | 0 → 9 |
-| **Desktop UI ↔ hardened agent (found and fixed in Phase 0)** | ✅ Fixed: the agent serves the built UI at `/ui/` (loopback + HTTPS only, CSP, no-store); all UI calls are same-origin (no hardcoded URL). `npm run open-ui` opens a single-use, 15-min launch code (owner-ACL file `data/desktop-ui-launch.json`, code in the URL fragment) that is exchanged for an in-memory admin session (8 h max, 30 min idle, max 5). The session is accepted only from loopback over TLS and only on `/admin/*` and `POST /system/cleanup-temp`; every phone route still requires a paired-device token. No SQLite change. ⬜ Still open: UI calls to `/local/system/info` and `/server/*` (stop server) do not exist (404) — remove or implement in Phase 3 | 0 ✅ / 3 (404 leftovers) |
-| Localhost trust | `/pair` (POST) and `/local/*` trust any process on the laptop (no token). Acceptable for a single-user PC; revisit with the installer (per-install local admin secret) | 6 |
-| `node:sqlite` is experimental in Node 22 (prints ExperimentalWarning) | Pin Node version in the installer; re-check on Node 24 LTS | 6 |
+| Debug build artefacts (`android/app/src/debug/`) | ✅ Phase 2: debug cleartext limited to `localhost`, `127.0.0.1` and `10.0.2.2` (live-reload dev server only); the agent is always pinned HTTPS. Verified in the merged debug manifest/resources. Still verify the release APK manifest when release signing exists | 2 ✅ / 9 |
+| **Desktop UI ↔ hardened agent (found and fixed in Phase 0)** | ✅ Fixed: the agent serves the built UI at `/ui/` (loopback + HTTPS only, CSP, no-store); all UI calls are same-origin (no hardcoded URL). `npm run open-ui` opens a single-use, 15-min launch code (owner-ACL file `data/desktop-ui-launch.json`, code in the URL fragment) that is exchanged for an in-memory admin session (8 h max, 30 min idle, max 5). The session is accepted only from loopback over TLS and only on `/admin/*` and `POST /system/cleanup-temp`; every phone route still requires a paired-device token. No SQLite change. ✅ Phase 2: the dead UI calls to `/local/system/info` and `/server/*` (404; "stop server" had no button) were removed | 0 ✅ / 2 ✅ |
+| Localhost trust | ✅ Phase 2, HTTPS mode: `POST /pair`, `GET /pair/status` and `/local/*` no longer trust any local process — they need the Desktop UI admin session (or a paired-phone token for `/local/*` and status). 🟡 Plain-HTTP development mode (no certificate; phones cannot pair) keeps the old loopback trust; the installer must always create a certificate (§10) | 2 ✅ / 6 |
+| `node:sqlite` is experimental in Node 22 (prints ExperimentalWarning) | 🟡 Phase 2: `engines.node >=22.13.0` in package.json (first unflagged 22.x). No database change. Pin the exact Node build in the installer; re-check on Node 24 LTS | 2 🟡 / 6 |
+| Device identity copied from the legacy `src/config/device-identity.json` | If an agent folder (with that git-ignored file) is copied to another PC, both laptops get the same deviceId. Generate a fresh identity when the computer name differs | 3 |
+| Model-quality limits of the 3B model | Live test: 0 unsafe tools, but some plans are wrong-but-safe (e.g. "show me what is in <folder>" → open Notepad; some "ctrl+s" phrasings → type text). Mitigated by rules-first parsing and confirmation that shows the exact steps. Evaluate Apache-2.0 models after download approval | 2 → 3 |
 
-### 9.3 AI-specific controls (⬜)
+### 9.3 AI-specific controls (🟡 Phase 2: 1, 2, 4, 5, 7 implemented; 3, 6 not applicable yet; 8 partly)
+
+Phase 2 status: (1) strict validator on the agent **and** the phone; (2) the planner sees only the user's text and the tool list; (4) risk comes from `tools.js`, never from the model, and any non-read-only plan needs the user's "yes", with server-bound challenges for HIGH/CRITICAL steps; (5) no shell/script/code/URL/download tools exist; (7) max 5 steps, 500-char input, 8 KB output cap, one plan at a time, timeouts, rate limit 20/min; (8) adversarial unit tests plus a live run against llama3.2 3B (injection, shell, download, cmd.exe → refused or discarded). Keyboard/mouse input is MEDIUM risk in AI plans (LOW for typed commands).
 
 1. The LLM output is **data**. It is parsed against a JSON schema. Unknown tools, extra properties, wrong types, paths outside allowed roots and non-http(s) URLs are rejected.
 2. The planner sees **only the user's command, the tool list and the device names**. It never sees web page text, file contents or previous tool output.
@@ -400,7 +419,7 @@ Two tracks. **Track A** delivers the final-year project (about 16 weeks). **Trac
 | Phase | Weeks | Deliverables | Exit criteria |
 |---|---|---|---|
 | **0 — Stabilise** | 1 | ✅ `.gitignore` for exact runtime files in `data/`; ✅ pending work committed in logical commits; ✅ Desktop UI specs fixed (18/18, now 25/25 with session tests); ✅ backend 20/20 (now 28/28 with Desktop UI auth tests), mobile 20/20; ✅ Desktop UI ↔ hardened agent fixed (HTTPS `/ui/` + local admin session; live check 67/67 incl. one phone ↔ two laptops); ✅ emulator install + launch smoke test; ✅ HTTPS pairing/token/confirmation/file-root runtime check (15/15); ✅ debug APK build; ✅ README. ⬜ Open: physical-device validation of Phase 1.1 (no device connected); ADC licence choice; permanent app id approval | Clean tree, all suites green, APK validated on a phone |
-| **2 — AI runtime & model evaluation** | 2–4 | Provider interface + Ollama/none providers; hardware profiler + tiers; models catalog; evaluation set (EN/HI/MR + adversarial); **after approval**, download shortlisted models and score them; `GET /v1/ai/status`; Desktop UI AI card | Chosen default and small models documented with license + scores; agent runs fine with no Ollama |
+| **2 — AI runtime & model evaluation** | 2–4 | ✅ provider interface + Ollama/none providers; ✅ hardware profiler + tiers; ✅ verified-model catalogue (Llama 3.2 3B reviewed, opt-in); ✅ strict plan schema + tool allowlist + risk; ✅ `GET /ai/status`, `POST /ai/plan`; ✅ phone integration (rules first, AI fallback, confirm before run); ✅ Desktop UI AI card; ✅ Docker Compose (localhost-only, persistent volume, GPU override) — **not run: Docker Desktop not installed**; ✅ Phase 0 leftovers (localhost trust in HTTPS mode, debug cleartext, dead UI calls, Node engine pin). ⬜ evaluation set (EN/HI/MR, ~150 commands); ⬜ Apache-2.0/MIT models (need download approval); ⬜ emulator re-test of the new APK (blocked: C: < 2 GB free) | Default-eligible model chosen with licence + scores; agent runs fine with no Ollama (✅) |
 | **3 — Planner, tasks, AI ↔ agent** | 5–7 | Tool registry (existing capabilities); planner with Ajv; `/v1` routes + version endpoint; task engine (`tasks`, `task_steps`, cancel); laptop retention; phone: rules → plan preview → run → progress → result; fallback when AI unavailable | Free-form command → confirmed plan → executed, with per-step results, on Mid tier |
 | **4 — Browser, documents, media, search** | 8–10 | `playwright-core` on installed Chrome/Edge; browser tools; summariser (no tools) for pages and TXT/MD/PDF/DOCX; media keys; file search | "Search X and summarise the first result" and "find PDFs in Downloads" work; injection tests pass |
 | **5 — Multi-laptop** | 11–12 | Device selector; health polling; planner-laptop selection; parallel dispatch; per-laptop cancel; combined results | Commands to 2 laptops run concurrently, one offline laptop handled cleanly |

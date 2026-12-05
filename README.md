@@ -2,7 +2,7 @@
 
 A local-first system that lets one Android phone securely control and automate one or more Windows laptops over the local network.
 
-> Status: final-year project, in active development. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for the roadmap, what is implemented, and what is planned. Local AI (Ollama) is **planned**, not implemented.
+> Status: final-year project, in active development. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for the roadmap, what is implemented, and what is planned. Optional local AI planning (Ollama) is implemented (Phase 2); it is **off by default** and the rule-based parser always works without it.
 
 ## Repository layout
 
@@ -11,10 +11,11 @@ A local-first system that lets one Android phone securely control and automate o
 | `Desktop_Agent/desktop-agent` | Windows agent: REST API that runs commands on the laptop | Node.js 22, Express 5, `node:sqlite`, nut-js |
 | `Desktop_Agent/desktop-ui` | Local admin UI for the agent (pairing QR, devices, logs, settings) | Angular 19 |
 | `Mobile_Application/ai-desktop-controller` | Android controller app | Ionic 8, Angular 20, Capacitor 8 |
+| `docker/` | Optional Ollama runtime for local AI (localhost-only) | Docker Compose |
 
 ## Requirements
 
-- Windows 10/11 x64 for the agent, Node.js 22.x
+- Windows 10/11 x64 for the agent, Node.js 22.13 or newer 22.x (`node:sqlite`)
 - Android Studio / Android SDK + JDK 21 to build the app
 - Phone and laptop on the same private network
 
@@ -55,6 +56,10 @@ The `subjectAltName` is needed so that browsers accept the certificate for `http
 | `ADC_PAIRING_REQUIRE_PIN`, `ADC_PAIRING_MAX_FAILURES`, `ADC_PAIRING_LOCKOUT_MS` | Pairing controls |
 | `ADC_ACCESS_TOKEN_TTL_MS`, `ADC_IDLE_TIMEOUT_MS`, `ADC_CONFIRM_TTL_MS` | Token and confirmation lifetimes |
 | `ADC_VSCODE_PATH` | Custom VS Code location |
+| `ADC_AI_PROVIDER` | `none` (default) or `ollama` — see Local AI |
+| `ADC_AI_MODEL` | No default. Must be a model in `src/ai/models.catalog.js` |
+| `ADC_AI_OLLAMA_URL` | Default `http://127.0.0.1:11434`. Loopback only; other hosts are refused |
+| `ADC_AI_TIMEOUT_MS` | Plan timeout (default 30000, 2000–120000) |
 
 ## Desktop UI
 
@@ -105,10 +110,47 @@ cd android
 2. In the app: create a PIN, then scan the QR code (and enter the pairing PIN if shown).
 3. Each paired laptop gets its own token, stored in the Android Keystore.
 
+## Local AI (optional)
+
+Chat messages that the phone's rule-based parser does not understand can be sent to **this laptop's** local AI, which proposes a short plan made only of allowlisted actions (open/close an allowed app, power, typing, keys, mouse, system info, files in allowed folders). Nothing leaves your network.
+
+- **The AI never executes anything.** `POST /ai/plan` returns a plan; the agent validates it against a strict schema (unknown tools, arguments, `..` paths, control characters, oversized output → discarded). The phone validates it again, shows the steps, and runs them only after you reply "yes", through the same authenticated routes as typed commands. Power, close-app and delete steps additionally ask again and use the existing server-bound confirmation challenge.
+- There is no tool for shell/PowerShell commands, scripts, code, URLs, downloads, registry, services or settings.
+- AI off, Ollama not running, model missing or a bad plan → the phone falls back to the rule-based parser.
+- Your words are sent to your own laptop for planning but are **not stored**; the history only records which tools were proposed.
+
+Enable it (on the laptop):
+
+1. Run Ollama locally, either the native Windows install, or Docker (below). It must listen on `127.0.0.1`.
+2. Pick a model from the verified list in `Desktop_Agent/desktop-agent/src/ai/models.catalog.js` and make sure it is installed in Ollama. **ADC never downloads models.** The only verified model today is `llama3.2:3b` (Llama 3.2 Community License: commercial use allowed with conditions — "Built with Llama" attribution, Meta's Acceptable Use Policy, 700M MAU limit). It is a custom licence, so it is never selected automatically.
+3. Start the agent with:
+
+```powershell
+$env:ADC_AI_PROVIDER = "ollama"
+$env:ADC_AI_MODEL = "llama3.2:3b"
+npm start
+```
+
+The Desktop UI dashboard shows the AI state and this laptop's hardware tier (`GET /ai/status`). Tiers: **basic** (< 8 GB RAM, no 4 GB GPU → rules only), **mid** (≥ 8 GB RAM or ≥ 4 GB VRAM → ~3B model), **high** (≥ 16 GB RAM and ≥ 8 GB VRAM → 7–8B).
+
+### Docker (optional Ollama runtime)
+
+The Desktop Agent always runs natively on Windows (it needs your desktop session, DPAPI and your files). Docker is only an alternative way to run Ollama:
+
+```powershell
+docker compose -f docker/compose.yaml up -d
+docker compose -f docker/compose.yaml -f docker/compose.gpu.yaml up -d   # with an NVIDIA GPU
+```
+
+- Requires Docker Desktop with the WSL 2 backend. The image (`ollama/ollama:0.34.0`, pinned) is about **3.7 GB** to download; models are stored in the named volume `adc-ollama-models` and survive upgrades. Docker Desktop keeps its data on C: by default — move it (Settings → Resources → Disk image location) if C: is short of space.
+- Port 11434 is published on **127.0.0.1 only**; the container drops all capabilities and uses `no-new-privileges`.
+- Do not run it at the same time as a native Ollama on the same port.
+- Pull a model only after checking its licence and your tier, e.g. `docker compose -f docker/compose.yaml exec ollama ollama pull llama3.2:3b`.
+
 ## Security summary
 
-QR pairing with short-lived codes and lockout, PIN (PBKDF2) on the phone, per-laptop hashed bearer tokens with expiry/rotation/revocation, TLS with certificate pinning, DPAPI-protected agent master key, LAN-only guard, rate limiting, confirmation tokens for high-risk commands, file-root allowlist with symlink/junction protection. Details and remaining gaps: [PROJECT_PLAN.md §9](PROJECT_PLAN.md).
+QR pairing with short-lived codes and lockout, PIN (PBKDF2) on the phone, per-laptop hashed bearer tokens with expiry/rotation/revocation, TLS with certificate pinning, DPAPI-protected agent master key, LAN-only guard, rate limiting, confirmation tokens for high-risk commands, file-root allowlist with symlink/junction protection. With HTTPS configured, local Desktop UI actions (pairing QR, `/local/*`) require the Desktop UI sign-in; being on the same PC is not enough. AI plans are validated twice, allowlist-only, and never run without your confirmation. Details and remaining gaps: [PROJECT_PLAN.md §9](PROJECT_PLAN.md).
 
 ## Privacy
 
-No telemetry, no analytics, no cloud backend. Chat history stays on the phone.
+No telemetry, no analytics, no cloud backend. Chat history stays on the phone. Local AI runs on your own laptop; request text is not stored.
