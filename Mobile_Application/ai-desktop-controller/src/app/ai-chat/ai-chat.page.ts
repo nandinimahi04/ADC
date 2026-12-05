@@ -1,4 +1,4 @@
-import { AfterViewInit, Component, OnInit, ViewChild } from '@angular/core';
+import { AfterViewInit, Component, ElementRef, OnDestroy, OnInit, ViewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -23,10 +23,13 @@ import {
   settingsOutline,
   hardwareChipOutline,
   trashOutline,
-  send
+  send,
+  micOutline,
+  stop
 } from 'ionicons/icons';
 
 import { BotReplyType, ChatEngineService } from '../services/chat-engine.service';
+import { VoiceInputService } from '../services/voice-input.service';
 
 interface ChatMessage {
   id: number;
@@ -34,6 +37,8 @@ interface ChatMessage {
   text: string;
   type: BotReplyType;
   time: number;
+  /** Private text (the PC clipboard): shown in this session only, never saved. */
+  sensitive?: boolean;
 }
 
 const STORAGE_KEY = 'ai_chat_history';
@@ -57,14 +62,19 @@ const MAX_SAVED_MESSAGES = 60;
     IonFooter
   ]
 })
-export class AiChatPage implements OnInit, AfterViewInit {
+export class AiChatPage implements OnInit, AfterViewInit, OnDestroy {
 
   @ViewChild(IonContent) content?: IonContent;
+  @ViewChild('chatInput') chatInput?: ElementRef<HTMLInputElement>;
 
   messages: ChatMessage[] = [];
   draft = '';
   busy = false;
   keyboardOpen = false;
+
+  /** Short status under the input after voice input (review hint or error). */
+  voiceHint = '';
+  voiceHintIsError = false;
 
   readonly chips: string[] = [
     'Open Chrome',
@@ -86,7 +96,8 @@ export class AiChatPage implements OnInit, AfterViewInit {
 
   constructor(
     private engine: ChatEngineService,
-    private router: Router
+    private router: Router,
+    readonly voice: VoiceInputService
   ) {
     addIcons({
       gridOutline,
@@ -96,7 +107,9 @@ export class AiChatPage implements OnInit, AfterViewInit {
       settingsOutline,
       hardwareChipOutline,
       trashOutline,
-      send
+      send,
+      micOutline,
+      stop
     });
   }
 
@@ -116,6 +129,59 @@ export class AiChatPage implements OnInit, AfterViewInit {
     this.scrollToBottom();
   }
 
+  ngOnDestroy(): void {
+    void this.voice.cancel();
+  }
+
+  ionViewWillLeave(): void {
+    // Never keep listening on a page the user has left.
+    void this.voice.cancel();
+  }
+
+  get listening(): boolean {
+    return this.voice.active;
+  }
+
+  get voiceStatusText(): string {
+    switch (this.voice.state()) {
+      case 'starting': return 'Starting microphone…';
+      case 'listening': return 'Listening… speak now. Tap ■ to stop.';
+      case 'hearing': return 'Listening… tap ■ when you are done.';
+      case 'processing': return 'Recognising…';
+      default: return '';
+    }
+  }
+
+  /**
+   * Mic button: first tap starts one on-device recognition, second tap stops it.
+   * The recognised text goes into the input for review; it is never sent automatically.
+   */
+  async toggleVoice(): Promise<void> {
+    if (this.voice.active) {
+      await this.voice.stop();
+      return;
+    }
+    if (this.busy) return;
+
+    this.voiceHint = '';
+    this.voiceHintIsError = false;
+
+    const result = await this.voice.listen();
+
+    if (result.ok) {
+      const existing = this.draft.trim();
+      this.draft = existing ? `${existing} ${result.text}` : result.text;
+      this.voiceHint = 'Check the text, edit it if needed, then tap send.';
+      setTimeout(() => this.chatInput?.nativeElement.focus(), 50);
+      return;
+    }
+
+    if (result.code !== 'cancelled') {
+      this.voiceHint = result.message;
+      this.voiceHintIsError = true;
+    }
+  }
+
   /** True when the last bot message is a yes/no question. */
   get awaitingConfirm(): boolean {
     const last = this.messages[this.messages.length - 1];
@@ -124,9 +190,11 @@ export class AiChatPage implements OnInit, AfterViewInit {
 
   async send(text?: string): Promise<void> {
     const content = (text ?? this.draft).trim();
-    if (!content || this.busy) return;
+    if (!content || this.busy || this.voice.active) return;
 
     this.draft = '';
+    this.voiceHint = '';
+    this.voiceHintIsError = false;
     this.addMessage('user', content, 'info');
     this.busy = true;
     this.scrollToBottom();
@@ -138,7 +206,7 @@ export class AiChatPage implements OnInit, AfterViewInit {
         this.messages = [];
       }
 
-      result.replies.forEach((reply) => this.addMessage('bot', reply.text, reply.type));
+      result.replies.forEach((reply) => this.addMessage('bot', reply.text, reply.type, reply.sensitive === true));
     } catch (error) {
       this.addMessage('bot', 'Something went wrong. Please try again.', 'error');
     } finally {
@@ -182,8 +250,8 @@ export class AiChatPage implements OnInit, AfterViewInit {
   // INTERNAL
   // ============================================================
 
-  private addMessage(from: 'user' | 'bot', text: string, type: BotReplyType): void {
-    this.messages.push({ id: this.nextId++, from, text, type, time: Date.now() });
+  private addMessage(from: 'user' | 'bot', text: string, type: BotReplyType, sensitive = false): void {
+    this.messages.push({ id: this.nextId++, from, text, type, time: Date.now(), ...(sensitive ? { sensitive: true } : {}) });
     this.saveHistory();
     this.scrollToBottom();
   }
@@ -196,7 +264,12 @@ export class AiChatPage implements OnInit, AfterViewInit {
     try {
       localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify(this.messages.slice(-MAX_SAVED_MESSAGES))
+        // Private replies (clipboard text) are kept on screen but never written to storage.
+        JSON.stringify(
+          this.messages
+            .slice(-MAX_SAVED_MESSAGES)
+            .map(m => (m.sensitive ? { ...m, text: '(Clipboard text hidden - it is not saved in the chat history.)', sensitive: undefined } : m))
+        )
       );
     } catch {
       /* storage full or unavailable - ignore */

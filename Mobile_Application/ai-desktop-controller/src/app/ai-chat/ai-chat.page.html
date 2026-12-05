@@ -66,15 +66,33 @@
         type="button"
         class="chip"
         *ngFor="let chip of chips"
-        [disabled]="busy"
+        [disabled]="busy || listening"
         (click)="send(chip)"
       >
         {{ chip }}
       </button>
     </div>
 
+    <!-- Voice input: listening state (on-device recognition, nothing is sent yet) -->
+    <div class="voice-status" *ngIf="listening" role="status" aria-live="polite">
+      <span class="rec-dot" aria-hidden="true"></span>
+      <span class="voice-status-text">{{ voiceStatusText }}</span>
+      <span class="voice-partial" *ngIf="voice.partial()">“{{ voice.partial() }}”</span>
+    </div>
+
+    <div
+      class="voice-hint"
+      *ngIf="!listening && voiceHint"
+      [class.error]="voiceHintIsError"
+      role="status"
+      aria-live="polite"
+    >
+      {{ voiceHint }}
+    </div>
+
     <div class="input-bar">
       <input
+        #chatInput
         type="text"
         class="chat-input"
         placeholder="Try: open chrome, type hello, scroll down, list drives..."
@@ -82,7 +100,7 @@
         autocorrect="off"
         enterkeyhint="send"
         [(ngModel)]="draft"
-        [disabled]="busy"
+        [disabled]="busy || listening"
         (keyup.enter)="send()"
         (focus)="keyboardOpen = true"
         (blur)="keyboardOpen = false"
@@ -90,8 +108,22 @@
 
       <button
         type="button"
+        class="mic-btn"
+        [class.listening]="listening"
+        [disabled]="busy && !listening"
+        [attr.aria-label]="listening ? 'Stop voice input' : 'Start voice input'"
+        [attr.aria-pressed]="listening"
+        (pointerdown)="$event.preventDefault()"
+        (click)="toggleVoice()"
+      >
+        <ion-icon [name]="listening ? 'stop' : 'mic-outline'"></ion-icon>
+      </button>
+
+      <button
+        type="button"
         class="send-btn"
-        [disabled]="busy || !draft.trim()"
+        aria-label="Send"
+        [disabled]="busy || listening || !draft.trim()"
         (pointerdown)="$event.preventDefault()"
         (click)="send()"
       >

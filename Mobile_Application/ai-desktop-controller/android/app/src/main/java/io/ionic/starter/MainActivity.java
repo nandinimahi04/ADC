@@ -15,6 +15,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DeviceNamePlugin.class);
         registerPlugin(SecureStoragePlugin.class);
         registerPlugin(PinnedHttpPlugin.class);
+        registerPlugin(LocalSpeechPlugin.class);
 
         super.onCreate(savedInstanceState);
 
