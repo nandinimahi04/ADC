@@ -1,0 +1,86 @@
+{
+  "/status": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/health": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/pair": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/admin": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/system": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/local": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/local-auth": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/files": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/logs": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/settings": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/device": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/application": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/input": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  },
+  "/confirm": {
+    "target": "https://localhost:5000",
+    "secure": true,
+    "changeOrigin": false,
+    "logLevel": "warn"
+  }
+}

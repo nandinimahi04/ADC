@@ -33,3 +33,26 @@
   overflow-y: auto;
   background: var(--app-background);
 }
+
+/* =========================================
+   LOCAL ADMIN SESSION NOTICE
+   ========================================= */
+
+.session-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--warning-color);
+  background: var(--warning-soft-color);
+  color: var(--text-primary);
+  font-size: 13px;
+
+  code {
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--surface-secondary);
+    color: var(--accent-text-color);
+  }
+}

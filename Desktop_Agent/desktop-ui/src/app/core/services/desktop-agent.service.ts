@@ -60,8 +60,13 @@ export class DesktopAgentService {
   private readonly http =
     inject(HttpClient);
 
-  private readonly baseUrl =
-    'http://localhost:5000';
+  /**
+   * The Desktop UI is served by the agent itself over HTTPS
+   * (https://localhost:<port>/ui/), so every API call is same-origin.
+   * No host, port or protocol is hardcoded; during `ng serve` the dev
+   * proxy forwards these paths to the agent's HTTPS endpoint.
+   */
+  private readonly baseUrl = '';
 
   /**
    * ============================
@@ -84,7 +89,7 @@ export class DesktopAgentService {
     port: number;
     uptimeSeconds: number;
     startedAt: string;
-  }>(`${this.baseUrl}/`);
+  }>(`${this.baseUrl}/status`);
 }
 
   getDevices():
@@ -95,12 +100,13 @@ export class DesktopAgentService {
     );
   }
 
-  disconnectAdminDevice():
-    Observable<DesktopAgentResponse> {
+  disconnectAdminDevice(
+    deviceId?: string
+  ): Observable<DesktopAgentResponse> {
 
     return this.http.post<DesktopAgentResponse>(
       `${this.baseUrl}/admin/devices/disconnect`,
-      {}
+      deviceId ? { deviceId } : {}
     );
   }
 
