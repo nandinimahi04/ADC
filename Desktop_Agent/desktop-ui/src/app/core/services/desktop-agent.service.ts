@@ -18,6 +18,8 @@ export interface PairingData {
   deviceId: string;
   ipAddress: string;
   port: number;
+  protocol?: string;
+  certFingerprint?: string | null;
   pairingToken: string;
   timestamp: string;
   expiresAt: string;
@@ -28,6 +30,7 @@ export interface PairingResponse {
   message: string;
   data: {
     pairingData: PairingData;
+    pairingPin?: string;
     qrImage: string;
   };
 }
