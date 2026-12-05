@@ -298,8 +298,32 @@ test('Admin session unlocks Desktop UI routes only', { skip: !hasOpenSsl && 'Git
     assert.equal(after.status, 401);
 });
 
+test('HTTPS mode: being on this PC is not enough for /pair, /pair/status or /local/*', { skip: !hasOpenSsl && 'Git OpenSSL not found' }, async () => {
+    // No session: rejected even from loopback over HTTPS.
+    assert.equal((await httpsRequest('POST', '/pair', { body: {} })).status, 401);
+    assert.equal((await httpsRequest('GET', '/pair/status')).status, 401);
+    assert.equal((await httpsRequest('POST', '/local/system', { body: { command: 'bogus' } })).status, 401);
+    assert.equal((await httpsRequest('POST', '/local/application', { body: { action: 'open', application: 'notepad' } })).status, 401);
+    const forged = { Authorization: `Bearer ${'Q'.repeat(43)}` };
+    assert.equal((await httpsRequest('POST', '/pair', { headers: forged, body: {} })).status, 401);
+    assert.equal((await httpsRequest('POST', '/local/system', { headers: forged, body: { command: 'bogus' } })).status, 401);
+
+    // With a Desktop UI session they work (a bogus system command is refused
+    // by validation, proving authentication passed without running anything).
+    const auth = { Authorization: `Bearer ${await signIn()}` };
+    assert.equal((await httpsRequest('GET', '/pair/status', { headers: auth })).status, 200);
+    const sys = await httpsRequest('POST', '/local/system', { headers: auth, body: { command: 'bogus' } });
+    assert.equal(sys.status, 400, JSON.stringify(sys.body));
+    const qr = await httpsRequest('POST', '/pair', { headers: auth, body: {} });
+    assert.equal(qr.status, 200);
+
+    // Plain HTTP (development mode, no TLS) keeps the legacy loopback behaviour.
+    assert.equal((await httpRequest('GET', '/pair/status')).status, 200);
+});
+
 test('Paired controller tokens keep working on admin routes', { skip: !hasOpenSsl && 'Git OpenSSL not found' }, async () => {
-    const qr = await httpsRequest('POST', '/pair', { body: {} });
+    const uiAuth = { Authorization: `Bearer ${await signIn()}` };
+    const qr = await httpsRequest('POST', '/pair', { headers: uiAuth, body: {} });
     assert.equal(qr.status, 200);
     // (pairingData.protocol reflects ADC_TLS_* config, which this harness
     // does not set; the real TLS pairing payload is covered in backend.test.js.)

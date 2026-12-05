@@ -92,15 +92,22 @@ function authenticateRequest(req, res, next) {
 }
 
 /**
- * Allows local Desktop UI requests from loopback addresses without a mobile token,
- * while requiring Bearer authentication for any remote LAN caller.
+ * Local Desktop UI routes (/local/*, GET /pair/status).
+ *
+ * HTTPS mode (the supported configuration): a loopback caller must present
+ * a Desktop UI admin session (see local-admin.service.js) — being on this
+ * PC is no longer enough — and any other caller needs a paired-device token.
+ *
+ * Plain-HTTP development mode (no TLS certificate configured): phones cannot
+ * pair with such an agent and the Desktop UI is not served, so the legacy
+ * loopback trust is kept for local development only.
  */
 function authenticateLocalOrBearer(req, res, next) {
-    if (isLocalhostRequest(req)) {
+    if (isLocalhostRequest(req) && !isTlsRequest(req)) {
         return next();
     }
 
-    return authenticateRequest(req, res, next);
+    return authenticateLocalAdminOrBearer(req, res, next);
 }
 
 function isTlsRequest(req) {
@@ -180,8 +187,21 @@ function requireLocalAdmin(req, res, next) {
     return next();
 }
 
+/**
+ * POST /pair (mint a pairing QR). Always loopback-only (requireLocalhost runs
+ * first). In HTTPS mode it additionally needs a Desktop UI admin session, so
+ * other local programs cannot silently create pairing codes.
+ */
+function requireLocalAdminOverTls(req, res, next) {
+    if (!isTlsRequest(req)) {
+        return next();
+    }
+    return requireLocalAdmin(req, res, next);
+}
+
 module.exports = {
     authenticateRequest,
+    requireLocalAdminOverTls,
     authenticateLocalOrBearer,
     authenticateLocalAdminOrBearer,
     requireLocalAdmin,
