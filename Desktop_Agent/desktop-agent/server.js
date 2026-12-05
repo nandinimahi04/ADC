@@ -1,396 +1,327 @@
+try {
+    require('dotenv').config({ quiet: true });
+} catch {
+    // .env loading is optional
+}
+
+const http = require('http');
+const https = require('https');
 const express = require('express');
 const cors = require('cors');
-const { execFile } = require('child_process');
+
+const {
+    checkDatabaseHealth,
+    closeDatabase
+} = require('./src/services/database.service');
+
+const {
+    initializeAuthSession
+} = require('./src/services/auth.service');
+
+const {
+    getCpuAndTempInfoAsync,
+    getBatteryInfoAsync,
+    getMemoryInfo
+} = require('./src/config/device.config');
+
+const {
+    lanOnlyGuard,
+    securityHeaders,
+    corsOriginValidator,
+    sanitizeRequestBody
+} = require('./src/middleware/security.middleware');
+
+const {
+    generalLimiter
+} = require('./src/middleware/rate-limit.middleware');
+
+const { resolveTlsConfiguration } = require('./src/utils/tls.util');
+const { safeLogError } = require('./src/utils/logger.util');
 
 const app = express();
+const PORT = Number(process.env.PORT) || 5000;
+const tlsConfig = resolveTlsConfiguration();
 
-const PORT = process.env.PORT || 5000;
-
+app.disable('x-powered-by');
 
 // ============================================================
-// CORS
+// SECURITY HEADERS, LAN-ONLY GUARD, CORS & RATE LIMITING
 // ============================================================
+
+app.use(securityHeaders);
+app.use(lanOnlyGuard);
 
 app.use(
     cors({
-        origin: true,
-
-        methods: [
-            'GET',
-            'POST',
-            'PUT',
-            'DELETE',
-            'OPTIONS'
-        ],
-
-        allowedHeaders: [
-            'Content-Type',
-            'Authorization'
-        ],
-
+        origin: corsOriginValidator,
+        methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+        allowedHeaders: ['Content-Type', 'Authorization'],
         credentials: false,
-
         optionsSuccessStatus: 204
     })
 );
 
+app.use(generalLimiter);
 
 // ============================================================
-// BODY PARSING
+// BODY PARSING & SANITIZATION
 // ============================================================
 
-app.use(
-    express.json({
-        limit: '1mb'
-    })
-);
-
-app.use(
-    express.urlencoded({
-        extended: true
-    })
-);
-
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: false, limit: '1mb' }));
+app.use(sanitizeRequestBody);
 
 // ============================================================
-// REQUEST LOGGER
+// ROUTES
 // ============================================================
 
-app.use((req, res, next) => {
+const pairingRoutes = require('./src/routes/pairing.routes');
+const systemRoutes = require('./src/routes/system.routes');
+const applicationRoutes = require('./src/routes/application.routes');
+const deviceRoutes = require('./src/routes/device.routes');
+const localRoutes = require('./src/routes/local.routes');
+const logsRoutes = require('./src/routes/logs.routes');
+const settingsRoutes = require('./src/routes/settings.routes');
+const adminRoutes = require('./src/routes/admin.routes');
+const fileRoutes = require('./src/routes/file.routes');
+const inputRoutes = require('./src/routes/input.routes');
+const confirmationRoutes = require('./src/routes/confirmation.routes');
 
-    //console.log(
-        //`[REQUEST] ${req.method} ${req.originalUrl}`
-    //);
-
-    next();
-});
-
-
-// ============================================================
-// EXISTING ROUTES
-// ============================================================
-
-const pairingRoutes =
-    require('./src/routes/pairing.routes');
-
-const systemRoutes =
-    require('./src/routes/system.routes');
-
-const applicationRoutes =
-    require('./src/routes/application.routes');
-
-const deviceRoutes =
-    require('./src/routes/device.routes');
-
-const localRoutes =
-    require('./src/routes/local.routes');
-
-const logsRoutes =
-    require('./src/routes/logs.routes');
-
-const settingsRoutes =
-    require('./src/routes/settings.routes');
-
-const adminRoutes =
-    require('./src/routes/admin.routes');
-
-const fileRoutes =
-    require('./src/routes/file.routes');
-
+app.use('/pair', pairingRoutes);
+app.use('/system', systemRoutes);
+app.use('/application', applicationRoutes);
+app.use('/device', deviceRoutes);
+app.use('/local', localRoutes);
+app.use('/logs', logsRoutes);
+app.use('/settings', settingsRoutes);
+app.use('/admin', adminRoutes);
+app.use('/files', fileRoutes);
+app.use('/input', inputRoutes);
+app.use('/confirm', confirmationRoutes);
 
 // ============================================================
-// NEW INPUT ROUTE
-// Keyboard + Mouse
-// ============================================================
-
-const inputRoutes =
-    require('./src/routes/input.routes');
-
-
-// ============================================================
-// ROUTE MOUNTS
-// ============================================================
-
-app.use(
-    '/pair',
-    pairingRoutes
-);
-
-app.use(
-    '/system',
-    systemRoutes
-);
-
-app.use(
-    '/application',
-    applicationRoutes
-);
-
-app.use(
-    '/device',
-    deviceRoutes
-);
-
-app.use(
-    '/local',
-    localRoutes
-);
-
-app.use(
-    '/logs',
-    logsRoutes
-);
-
-app.use(
-    '/settings',
-    settingsRoutes
-);
-
-app.use(
-    '/admin',
-    adminRoutes
-);
-
-app.use(
-    '/files',
-    fileRoutes
-);
-
-
-// ============================================================
-// INPUT ROUTES
-// Keyboard + Mouse
-// ============================================================
-
-app.use(
-    '/input',
-    inputRoutes
-);
-
-
-// ============================================================
-// ROOT HEALTH / STATUS ENDPOINT
+// ROOT STATUS ENDPOINT
 // ============================================================
 
 app.get('/', (req, res) => {
-
-    const uptimeSeconds =
-        Math.floor(process.uptime());
+    const uptimeSeconds = Math.floor(process.uptime());
 
     res.json({
         success: true,
-
-        message:
-            'AI Desktop Controller - Desktop Agent is running',
-
-        port: 5000,
-
+        message: 'AI Desktop Controller - Desktop Agent is running',
+        port: PORT,
+        transport: {
+            protocol: tlsConfig.protocol,
+            encrypted: tlsConfig.encrypted,
+            fingerprint: tlsConfig.fingerprint || null,
+            lanOnly: process.env.ADC_ALLOW_EXTERNAL !== 'true'
+        },
         uptimeSeconds,
-
-        startedAt:
-            new Date(
-                Date.now() -
-                (uptimeSeconds * 1000)
-            ).toISOString()
+        startedAt: new Date(Date.now() - uptimeSeconds * 1000).toISOString()
     });
 });
-
 
 // ============================================================
 // HEALTH CHECK
 // ============================================================
 
-app.get('/health', (req, res) => {
-
-    execFile(
-        'powershell.exe',
-        [
-            '-NoProfile',
-            '-Command',
-            `
-            $cpu = (Get-Counter '\\Processor(_Total)\\% Processor Time').CounterSamples[0].CookedValue
-
-            $temp = $null
-
-            try {
-                $thermal = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop |
-                    Where-Object { $_.CurrentTemperature -gt 0 } |
-                    Select-Object -First 1
-
-                if ($thermal) {
-                    $temp = [math]::Round(($thermal.CurrentTemperature / 10) - 273.15, 1)
-                }
-
-            } catch {}
-
-            [PSCustomObject]@{
-                cpuUtilization = [math]::Round($cpu, 1)
-                cpuTemperature = $temp
-            } | ConvertTo-Json -Compress
-            `
-        ],
-        {
-            windowsHide: true,
-            timeout: 5000
-        },
-        (error, stdout) => {
-
-            if (error) {
-
-                return res.status(503).json({
-                    success: false,
-
-                    status: 'unhealthy',
-
-                    cpu: {
-                        utilization: null,
-                        temperature: null
-                    },
-
-                    timestamp:
-                        new Date().toISOString()
-                });
-            }
-
-            try {
-
-                const data =
-                    JSON.parse(stdout.trim());
-
-                return res.json({
-
-                    success: true,
-
-                    status: 'healthy',
-
-                    cpu: {
-                        utilization:
-                            data.cpuUtilization,
-
-                        temperature:
-                            data.cpuTemperature,
-
-                        unit: '°C'
-                    },
-
-                    timestamp:
-                        new Date().toISOString()
-                });
-
-            } catch (parseError) {
-
-                return res.status(503).json({
-
-                    success: false,
-
-                    status: 'unhealthy',
-
-                    cpu: {
-                        utilization: null,
-                        temperature: null
-                    },
-
-                    timestamp:
-                        new Date().toISOString()
-                });
-            }
-        }
+app.get('/health', async (req, res) => {
+    res.set(
+        'Cache-Control',
+        'no-store, no-cache, must-revalidate, proxy-revalidate'
     );
-});
 
+    try {
+        const dbHealthy = checkDatabaseHealth();
+        const [cpu, battery] = await Promise.all([
+            getCpuAndTempInfoAsync(),
+            getBatteryInfoAsync()
+        ]);
+        const memory = getMemoryInfo();
+
+        const transport = {
+            protocol: tlsConfig.protocol,
+            encrypted: tlsConfig.encrypted,
+            lanOnly: process.env.ADC_ALLOW_EXTERNAL !== 'true'
+        };
+
+        if (!dbHealthy) {
+            return res.status(503).json({
+                success: false,
+                status: 'unhealthy',
+                database: 'unhealthy',
+                transport,
+                cpu,
+                battery,
+                memory,
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            status: 'healthy',
+            database: 'healthy',
+            transport,
+            cpu,
+            battery,
+            memory,
+            timestamp: new Date().toISOString()
+        });
+    } catch (error) {
+        safeLogError('[HEALTH CHECK ERROR]', error);
+
+        return res.status(503).json({
+            success: false,
+            status: 'unhealthy',
+            cpu: {
+                utilization: null,
+                temperature: null,
+                unit: '°C'
+            },
+            timestamp: new Date().toISOString()
+        });
+    }
+});
 
 // ============================================================
 // 404 HANDLER
 // ============================================================
 
-app.use(
-    (req, res) => {
-
-        console.log(
-            `[404] ${req.method} ${req.originalUrl}`
-        );
-
-        return res.status(404).json({
-
-            success: false,
-
-            message:
-                'Endpoint not found',
-
-            path:
-                req.originalUrl
-        });
-    }
-);
-
+app.use((req, res) => {
+    return res.status(404).json({
+        success: false,
+        message: 'Endpoint not found',
+        path: req.originalUrl
+    });
+});
 
 // ============================================================
 // ERROR HANDLER
 // ============================================================
 
-app.use(
-    (error, req, res, next) => {
+app.use((error, req, res, next) => {
+    if (res.headersSent) {
+        return next(error);
+    }
 
-        console.error(
-            '[SERVER ERROR]',
-            error
-        );
-
-        if (res.headersSent) {
-            return next(error);
-        }
-
-        return res.status(500).json({
-
+    if (error && error.type === 'entity.parse.failed') {
+        return res.status(400).json({
             success: false,
-
-            message:
-                error.message ||
-                'Internal server error'
+            message: 'Invalid JSON request body'
         });
     }
-);
 
-
-// ============================================================
-// START SERVER
-// ============================================================
-
-app.listen(
-    PORT,
-    '0.0.0.0',
-    () => {
-
-        console.log('');
-
-        console.log(
-            '=========================================='
-        );
-
-        console.log(
-            '   AI DESKTOP CONTROLLER - DESKTOP AGENT'
-        );
-
-        console.log(
-            '=========================================='
-        );
-
-        console.log(
-            `Server running on port ${PORT}`
-        );
-
-        console.log(
-            `Local: http://localhost:${PORT}`
-        );
-
-        console.log(
-            `LAN:   http://0.0.0.0:${PORT}`
-        );
-
-        console.log(
-            '=========================================='
-        );
-
-        console.log('');
+    if (error && error.type === 'entity.too.large') {
+        return res.status(413).json({
+            success: false,
+            message: 'Request body is too large'
+        });
     }
-);
+
+    safeLogError('[SERVER ERROR]', error);
+
+    const statusCode =
+        (error && Number.isInteger(error.statusCode) && error.statusCode) || 500;
+
+    return res.status(statusCode).json({
+        success: false,
+        message: (error && error.message) || 'Internal server error'
+    });
+});
+
+// ============================================================
+// SERVER CREATION & CRASH / RESTART RECOVERY
+// ============================================================
+
+function createServerInstance() {
+    if (tlsConfig.enabled) {
+        return https.createServer(tlsConfig.options, app);
+    }
+    return http.createServer(app);
+}
+
+let activeServer = null;
+let isShuttingDown = false;
+
+function gracefulShutdown(signal, exitCode = 0) {
+    if (isShuttingDown) {
+        return;
+    }
+    isShuttingDown = true;
+
+    console.log(`[AGENT] Received ${signal}. Closing server and database cleanly...`);
+
+    const finalize = () => {
+        closeDatabase();
+        process.exit(exitCode);
+    };
+
+    if (activeServer) {
+        const forceTimer = setTimeout(finalize, 5000);
+        if (typeof forceTimer.unref === 'function') {
+            forceTimer.unref();
+        }
+        activeServer.close(() => {
+            clearTimeout(forceTimer);
+            finalize();
+        });
+    } else {
+        finalize();
+    }
+}
+
+if (require.main === module) {
+    // Enforce TLS in production server startup unless explicitly overridden.
+    const runtimeTlsConfig = resolveTlsConfiguration({ enforceProductionTls: true });
+    if (!runtimeTlsConfig.enabled) {
+        console.warn(`[SECURITY WARNING] ${runtimeTlsConfig.reason}`);
+    }
+
+    const recoveredSession = initializeAuthSession();
+    if (recoveredSession) {
+        console.log(
+            `[AGENT] Restored active paired session for device: ${recoveredSession.deviceName}`
+        );
+    }
+
+    activeServer = createServerInstance();
+
+    activeServer.on('error', (error) => {
+        safeLogError('[SERVER FATAL ERROR]', error);
+        closeDatabase();
+        process.exit(1);
+    });
+
+    process.on('SIGINT', () => gracefulShutdown('SIGINT', 0));
+    process.on('SIGTERM', () => gracefulShutdown('SIGTERM', 0));
+
+    process.on('uncaughtException', (error) => {
+        safeLogError('[UNCAUGHT EXCEPTION]', error);
+        gracefulShutdown('uncaughtException', 1);
+    });
+
+    process.on('unhandledRejection', (reason) => {
+        safeLogError('[UNHANDLED REJECTION]', reason);
+    });
+
+    activeServer.listen(PORT, '0.0.0.0', () => {
+        console.log('');
+        console.log('==========================================');
+        console.log('   AI DESKTOP CONTROLLER - DESKTOP AGENT');
+        console.log('==========================================');
+        console.log(`Server running on port ${PORT}`);
+        console.log(
+            `Transport: ${tlsConfig.enabled ? 'HTTPS (TLSv1.2+ encrypted)' : 'HTTP (unencrypted local LAN transport)'}`
+        );
+        console.log(
+            `Network:   ${process.env.ADC_ALLOW_EXTERNAL === 'true' ? 'External allowed' : 'LAN-only enforced'}`
+        );
+        console.log(`Local: ${tlsConfig.protocol}://localhost:${PORT}`);
+        console.log('==========================================');
+        console.log('');
+    });
+}
+
+module.exports = app;
+module.exports.createServerInstance = createServerInstance;

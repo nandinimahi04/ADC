@@ -3,67 +3,39 @@ const express = require('express');
 const {
     generatePairingQR,
     verifyDevicePairing,
+    refreshSessionToken,
     getStatus,
     unpair
-} = require(
-    '../controllers/pairing.controller'
-);
+} = require('../controllers/pairing.controller');
 
+const {
+    authenticateRequest,
+    authenticateLocalOrBearer,
+    requireLocalhost
+} = require('../middleware/auth.middleware');
 
-const router =
-    express.Router();
+const {
+    pairingGenerateLimiter,
+    pairingVerifyLimiter,
+    sensitiveActionLimiter,
+    authRefreshLimiter
+} = require('../middleware/rate-limit.middleware');
 
+const router = express.Router();
 
-/**
- * =========================================
- * GENERATE QR
- * =========================================
- *
- * POST /pair
- */
-router.post(
-    '/',
-    generatePairingQR
-);
+// POST /pair (local host only — prevents remote LAN attackers from minting pairing tokens)
+router.post('/', requireLocalhost, pairingGenerateLimiter, generatePairingQR);
 
+// POST /pair/verify (rate-limited LAN endpoint for QR pairing verification)
+router.post('/verify', pairingVerifyLimiter, verifyDevicePairing);
 
-/**
- * =========================================
- * VERIFY PAIRING
- * =========================================
- *
- * POST /pair/verify
- */
-router.post(
-    '/verify',
-    verifyDevicePairing
-);
+// POST /pair/refresh (authenticated token rotation)
+router.post('/refresh', authenticateRequest, authRefreshLimiter, refreshSessionToken);
 
+// GET /pair/status (local host UI or authenticated paired device)
+router.get('/status', authenticateLocalOrBearer, getStatus);
 
-/**
- * =========================================
- * PAIRING STATUS
- * =========================================
- *
- * GET /pair/status
- */
-router.get(
-    '/status',
-    getStatus
-);
-
-
-/**
- * =========================================
- * UNPAIR DEVICE
- * =========================================
- *
- * POST /pair/unpair
- */
-router.post(
-    '/unpair',
-    unpair
-);
-
+// POST /pair/unpair (protected)
+router.post('/unpair', authenticateRequest, sensitiveActionLimiter, unpair);
 
 module.exports = router;

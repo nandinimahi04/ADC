@@ -1,282 +1,322 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { execSync, exec } = require('child_process');
+const { execFileSync, execFile } = require('child_process');
 const util = require('util');
 const { v4: uuidv4 } = require('uuid');
 
-const execAsync = util.promisify(exec);
+const execFileAsync = util.promisify(execFile);
 
-const identityFile =
-    path.join(__dirname, 'device-identity.json');
+const legacyIdentityFile = path.join(__dirname, 'device-identity.json');
 
-
-/**
- * Get the Windows Device Name.
- *
- * This reads the Computer Name configured in Windows.
- * Uses execSync — fine here since this only runs at
- * startup / pairing time, not on a repeating timer.
- */
-function getWindowsDeviceName() {
-
-    try {
-
-        const deviceName = execSync(
-            'powershell -NoProfile -Command "(Get-ComputerInfo).CsName"',
-            {
-                encoding: 'utf8'
-            }
-        ).trim();
-
-        if (deviceName) {
-            return deviceName;
-        }
-
-    } catch (error) {
-
-        console.error(
-            'Failed to get Windows device name:',
-            error.message
-        );
-
-    }
-
-    // Fallback
-    return require('os').hostname();
+function getIdentityFilePath() {
+    const dataDir = process.env.ADC_DATA_DIR
+        ? path.resolve(process.env.ADC_DATA_DIR)
+        : path.join(__dirname, '../../data');
+    return path.join(dataDir, 'device-identity.json');
 }
 
+function runPowerShellSync(command) {
+    return execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', command],
+        {
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 5000
+        }
+    ).trim();
+}
 
-/**
- * Get the current battery status.
- *
- * Reads from Win32_Battery via PowerShell. Desktops
- * with no battery (most desktop PCs) simply return
- * hasBattery: false instead of an error.
- */
-function getBatteryInfo() {
+async function runPowerShellAsync(command, timeout = 5000) {
+    const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', command],
+        {
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout
+        }
+    );
+    return stdout.trim();
+}
 
+function getWindowsDeviceName() {
+    if (process.env.COMPUTERNAME && process.env.COMPUTERNAME.trim()) {
+        return process.env.COMPUTERNAME.trim();
+    }
+
+    return os.hostname();
+}
+
+async function getWindowsDeviceNameAsync() {
+    if (process.env.COMPUTERNAME && process.env.COMPUTERNAME.trim()) {
+        return process.env.COMPUTERNAME.trim();
+    }
+
+    return os.hostname();
+}
+
+function parseBatteryOutput(output) {
     const notAvailable = {
         hasBattery: false,
         batteryPercentage: null,
         isCharging: null
     };
 
-    try {
-
-        const output = execSync(
-            'powershell -NoProfile -Command "' +
-            '$b = Get-CimInstance -ClassName Win32_Battery | Select-Object -First 1; ' +
-            'if ($b) { $b | Select-Object EstimatedChargeRemaining,BatteryStatus | ConvertTo-Json -Compress } ' +
-            'else { \'null\' }"',
-            {
-                encoding: 'utf8'
-            }
-        ).trim();
-
-        if (!output || output === 'null') {
-            return notAvailable;
-        }
-
-        const parsed = JSON.parse(output);
-
-        const isCharging = parsed.BatteryStatus !== 1;
-
-        return {
-            hasBattery: true,
-            batteryPercentage:
-                typeof parsed.EstimatedChargeRemaining === 'number'
-                    ? parsed.EstimatedChargeRemaining
-                    : null,
-            isCharging
-        };
-
-    } catch (error) {
-
-        console.error(
-            'Failed to get battery information:',
-            error.message
-        );
-
+    if (!output || output === 'null') {
         return notAvailable;
-
     }
+
+    const parsed = JSON.parse(output);
+    const battery = Array.isArray(parsed) ? parsed[0] : parsed;
+    if (!battery) {
+        return notAvailable;
+    }
+
+    const batteryPercentage =
+        typeof battery.EstimatedChargeRemaining === 'number'
+            ? Math.min(Math.max(battery.EstimatedChargeRemaining, 0), 100)
+            : null;
+
+    const isCharging =
+        typeof battery.BatteryStatus === 'number'
+            ? battery.BatteryStatus !== 1
+            : null;
+
+    return {
+        hasBattery: true,
+        batteryPercentage,
+        isCharging
+    };
 }
 
-
-/**
- * =========================================================
- * ASYNC / NON-BLOCKING VERSIONS
- * =========================================================
- *
- * The sync versions above use execSync, which freezes the
- * ENTIRE Node process (including in-flight button commands
- * like Shutdown/Lock/Browser) until PowerShell returns.
- *
- * The dashboard polls system info every 15 seconds, so that
- * blocking was intermittently delaying every other command.
- * These async versions run PowerShell without blocking the
- * event loop, so other requests keep responding instantly
- * while a battery/name lookup is in flight.
- */
-
-async function getWindowsDeviceNameAsync() {
-
+function getBatteryInfo() {
     try {
-
-        const { stdout } = await execAsync(
-            'powershell -NoProfile -Command "(Get-ComputerInfo).CsName"'
+        const output = runPowerShellSync(
+            '$b = Get-CimInstance -ClassName Win32_Battery | Select-Object -First 1; ' +
+            'if ($b) { $b | Select-Object EstimatedChargeRemaining,BatteryStatus | ConvertTo-Json -Compress } ' +
+            'else { "null" }'
         );
-
-        const deviceName = stdout.trim();
-
-        if (deviceName) {
-            return deviceName;
-        }
-
+        return parseBatteryOutput(output);
     } catch (error) {
-
-        console.error(
-            'Failed to get Windows device name (async):',
-            error.message
-        );
-
+        console.error('Failed to get battery information:', error.message);
+        return {
+            hasBattery: false,
+            batteryPercentage: null,
+            isCharging: null
+        };
     }
-
-    return require('os').hostname();
 }
 
 async function getBatteryInfoAsync() {
-
-    const notAvailable = {
-        hasBattery: false,
-        batteryPercentage: null,
-        isCharging: null
-    };
-
     try {
-
-        const { stdout } = await execAsync(
-            'powershell -NoProfile -Command "' +
+        const output = await runPowerShellAsync(
             '$b = Get-CimInstance -ClassName Win32_Battery | Select-Object -First 1; ' +
             'if ($b) { $b | Select-Object EstimatedChargeRemaining,BatteryStatus | ConvertTo-Json -Compress } ' +
-            'else { \'null\' }"'
+            'else { "null" }'
         );
-
-        const output = stdout.trim();
-
-        if (!output || output === 'null') {
-            return notAvailable;
-        }
-
-        const parsed = JSON.parse(output);
-
-        const isCharging = parsed.BatteryStatus !== 1;
-
-        return {
-            hasBattery: true,
-            batteryPercentage:
-                typeof parsed.EstimatedChargeRemaining === 'number'
-                    ? parsed.EstimatedChargeRemaining
-                    : null,
-            isCharging
-        };
-
+        return parseBatteryOutput(output);
     } catch (error) {
-
-        console.error(
-            'Failed to get battery information (async):',
-            error.message
-        );
-
-        return notAvailable;
-
+        console.error('Failed to get battery information (async):', error.message);
+        return {
+            hasBattery: false,
+            batteryPercentage: null,
+            isCharging: null
+        };
     }
 }
 
+function sampleNodeCpuTimes() {
+    const cpus = os.cpus();
+    let idle = 0;
+    let total = 0;
+    for (const cpu of cpus) {
+        const t = cpu.times;
+        idle += t.idle;
+        total += t.user + t.nice + t.sys + t.idle + t.irq;
+    }
+    return { idle, total };
+}
 
-/**
- * Create or load the Desktop Agent identity.
- *
- * Device ID remains persistent between restarts.
- */
+async function measureNodeCpuUtilizationAsync(delayMs = 150) {
+    const start = sampleNodeCpuTimes();
+    await new Promise(resolve => setTimeout(resolve, delayMs));
+    const end = sampleNodeCpuTimes();
+
+    const totalDiff = end.total - start.total;
+    const idleDiff = end.idle - start.idle;
+
+    if (totalDiff <= 0) {
+        return 0;
+    }
+
+    const usage = ((totalDiff - idleDiff) / totalDiff) * 100;
+    return Math.round(Math.min(Math.max(usage, 0), 100) * 10) / 10;
+}
+
+async function getCpuAndTempInfoAsync() {
+    if (process.platform !== 'win32') {
+        const utilization = await measureNodeCpuUtilizationAsync();
+        return {
+            utilization,
+            temperature: null,
+            unit: '°C'
+        };
+    }
+
+    try {
+        const psScript = `
+            $cpu = $null
+            try {
+                $samples = (Get-Counter '\\Processor(_Total)\\% Processor Time' -ErrorAction Stop).CounterSamples
+                if ($samples -and $samples.Count -gt 0) {
+                    $cpu = [math]::Round($samples[0].CookedValue, 1)
+                }
+            } catch {}
+
+            if ($null -eq $cpu) {
+                try {
+                    $avg = (Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Measure-Object -Property LoadPercentage -Average).Average
+                    if ($null -ne $avg) {
+                        $cpu = [math]::Round([double]$avg, 1)
+                    }
+                } catch {}
+            }
+
+            $temp = $null
+            try {
+                $thermal = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop |
+                    Where-Object { $_.CurrentTemperature -gt 0 } |
+                    Select-Object -First 1
+                if ($thermal) {
+                    $temp = [math]::Round(($thermal.CurrentTemperature / 10) - 273.15, 1)
+                }
+            } catch {}
+
+            [PSCustomObject]@{
+                cpuUtilization = $cpu
+                cpuTemperature = $temp
+            } | ConvertTo-Json -Compress
+        `;
+
+        const output = await runPowerShellAsync(psScript, 6000);
+        const parsed = output ? JSON.parse(output) : {};
+
+        let utilization =
+            typeof parsed.cpuUtilization === 'number' && Number.isFinite(parsed.cpuUtilization)
+                ? Math.min(Math.max(parsed.cpuUtilization, 0), 100)
+                : null;
+
+        if (utilization === null) {
+            utilization = await measureNodeCpuUtilizationAsync();
+        }
+
+        const temperature =
+            typeof parsed.cpuTemperature === 'number' && Number.isFinite(parsed.cpuTemperature)
+                ? parsed.cpuTemperature
+                : null;
+
+        return {
+            utilization,
+            temperature,
+            unit: '°C'
+        };
+    } catch (error) {
+        console.error('Failed to query CPU/temperature via PowerShell:', error.message);
+        const utilization = await measureNodeCpuUtilizationAsync();
+        return {
+            utilization,
+            temperature: null,
+            unit: '°C'
+        };
+    }
+}
+
+function getMemoryInfo() {
+    const totalBytes = os.totalmem();
+    const freeBytes = os.freemem();
+    const usedBytes = Math.max(totalBytes - freeBytes, 0);
+
+    return {
+        totalMB: Math.round(totalBytes / 1024 / 1024),
+        freeMB: Math.round(freeBytes / 1024 / 1024),
+        usedMB: Math.round(usedBytes / 1024 / 1024)
+    };
+}
+
+async function getSystemInfoAsync() {
+    const [deviceName, battery, cpu] = await Promise.all([
+        getWindowsDeviceNameAsync(),
+        getBatteryInfoAsync(),
+        getCpuAndTempInfoAsync()
+    ]);
+
+    return {
+        deviceName,
+        operatingSystem: process.platform === 'win32' ? 'Windows' : os.type(),
+        hostname: os.hostname(),
+        platform: process.platform,
+        arch: os.arch(),
+        uptimeSeconds: Math.floor(os.uptime()),
+        hasBattery: battery.hasBattery,
+        batteryPercentage: battery.batteryPercentage,
+        isCharging: battery.isCharging,
+        cpu,
+        memory: getMemoryInfo()
+    };
+}
+
 function getDeviceIdentity() {
+    const persistentIdentityFile = getIdentityFilePath();
+    fs.mkdirSync(path.dirname(persistentIdentityFile), { recursive: true });
 
-    if (fs.existsSync(identityFile)) {
+    // Migrate legacy identity stored inside src/config so deviceId survives app updates.
+    const sourceFile = fs.existsSync(persistentIdentityFile)
+        ? persistentIdentityFile
+        : (fs.existsSync(legacyIdentityFile) ? legacyIdentityFile : null);
 
+    if (sourceFile) {
         try {
+            const storedIdentity = JSON.parse(
+                fs.readFileSync(sourceFile, 'utf8')
+            );
 
-            const storedIdentity =
-                JSON.parse(
-                    fs.readFileSync(
-                        identityFile,
-                        'utf8'
-                    )
+            if (storedIdentity && typeof storedIdentity.deviceId === 'string' && storedIdentity.deviceId.trim()) {
+                storedIdentity.deviceName = getWindowsDeviceName();
+
+                fs.writeFileSync(
+                    persistentIdentityFile,
+                    JSON.stringify(storedIdentity, null, 4)
                 );
 
-            /**
-             * Always refresh the device name from Windows.
-             *
-             * Device ID remains unchanged.
-             */
-            storedIdentity.deviceName =
-                getWindowsDeviceName();
-
-            fs.writeFileSync(
-                identityFile,
-                JSON.stringify(
-                    storedIdentity,
-                    null,
-                    4
-                )
-            );
-
-            return storedIdentity;
-
+                return storedIdentity;
+            }
         } catch (error) {
-
-            console.error(
-                'Failed to read device identity:',
-                error
-            );
-
+            console.error('Failed to read device identity:', error.message);
         }
     }
 
-
-    /**
-     * First-time identity creation.
-     */
     const identity = {
-
         deviceId: uuidv4(),
-
-        deviceName:
-            getWindowsDeviceName()
-
+        deviceName: getWindowsDeviceName()
     };
 
-
-    /**
-     * Persist identity.
-     */
     fs.writeFileSync(
-        identityFile,
-        JSON.stringify(
-            identity,
-            null,
-            4
-        )
+        persistentIdentityFile,
+        JSON.stringify(identity, null, 4)
     );
-
 
     return identity;
 }
-
 
 module.exports = {
     getDeviceIdentity,
     getWindowsDeviceName,
     getBatteryInfo,
     getWindowsDeviceNameAsync,
-    getBatteryInfoAsync
+    getBatteryInfoAsync,
+    getCpuAndTempInfoAsync,
+    getMemoryInfo,
+    getSystemInfoAsync
 };
