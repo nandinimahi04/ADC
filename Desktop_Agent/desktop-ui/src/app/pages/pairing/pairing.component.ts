@@ -40,6 +40,8 @@ export class PairingComponent
   pairingData:
     PairingData | null = null;
 
+  pairingPin = '';
+
 
   /**
    * Loading state.
@@ -114,6 +116,9 @@ export class PairingComponent
 
           this.pairingData =
             response.data.pairingData;
+
+          this.pairingPin =
+            response.data.pairingPin || '';
 
           this.isLoading = false;
 
