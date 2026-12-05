@@ -1,0 +1,15 @@
+# Optional NVIDIA GPU override for docker/compose.yaml.
+# Requires Docker Desktop with the WSL 2 backend and a current NVIDIA driver
+# on Windows (GPU access inside WSL 2 is provided by the Windows driver).
+#
+#   docker compose -f docker/compose.yaml -f docker/compose.gpu.yaml up -d
+
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

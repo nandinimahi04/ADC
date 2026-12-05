@@ -1,0 +1,64 @@
+# ADC — optional local AI runtime (Ollama) in Docker.
+#
+# The Desktop Agent itself is NOT containerised: it runs natively on Windows
+# in the signed-in user's session (it needs the desktop, DPAPI and the user's
+# files). This file only provides the optional Ollama runtime the agent can
+# use for AI planning. Without it, ADC works with the rule-based parser.
+#
+#   docker compose -f docker/compose.yaml up -d
+#   docker compose -f docker/compose.yaml -f docker/compose.gpu.yaml up -d   # NVIDIA GPU
+#
+# Models are NOT downloaded automatically. Pull a model from the verified list
+# in Desktop_Agent/desktop-agent/src/ai/models.catalog.js only after checking
+# its licence and your hardware tier, e.g.:
+#   docker compose -f docker/compose.yaml exec ollama ollama pull llama3.2:3b
+#
+# Do not run this and a natively installed Ollama at the same time: both use
+# port 11434 by default (change ADC_OLLAMA_PORT, and the agent's
+# ADC_AI_OLLAMA_URL, if you need both).
+
+name: adc-local-ai
+
+services:
+  ollama:
+    # Pinned version (no ":latest"). 0.34.0 exists on Docker Hub (verified
+    # 2026-12-05; linux/amd64 ≈ 3.7 GB compressed).
+    image: ollama/ollama:${ADC_OLLAMA_VERSION:-0.34.0}
+    container_name: adc-ollama
+    restart: unless-stopped
+
+    # Localhost only: published on 127.0.0.1, never on the LAN. Phones never
+    # talk to Ollama; only the Desktop Agent on this PC does.
+    ports:
+      - "127.0.0.1:${ADC_OLLAMA_PORT:-11434}:11434"
+
+    environment:
+      # Listen on all interfaces *inside* the container so the published
+      # loopback port can reach it. Exposure is controlled by `ports` above.
+      OLLAMA_HOST: "0.0.0.0:11434"
+      # Only this PC's agent calls Ollama; no browser origins are allowed.
+      OLLAMA_ORIGINS: ""
+      # Keep one model loaded; release memory after 5 idle minutes.
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_KEEP_ALIVE: "5m"
+
+    volumes:
+      # Persistent model storage survives container re-creation and upgrades.
+      - adc-ollama-models:/root/.ollama
+
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  adc-ollama-models:
+    name: adc-ollama-models
