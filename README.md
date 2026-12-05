@@ -4,6 +4,8 @@ A local-first system that lets one Android phone securely control and automate o
 
 > Status: final-year project, in active development. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for the roadmap, what is implemented, and what is planned. Optional local AI planning (Ollama) is implemented (Phase 2); it is **off by default** and the rule-based parser always works without it.
 
+**New here? Follow [HOW_TO_RUN.md](HOW_TO_RUN.md)** for step-by-step setup, pairing and troubleshooting.
+
 ## Repository layout
 
 | Path | What it is | Stack |
