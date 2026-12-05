@@ -4,14 +4,14 @@ const {
     getDevice
 } = require('../controllers/device.controller');
 
-const router =
-    express.Router();
+const {
+    authenticateRequest
+} = require('../middleware/auth.middleware');
 
+const router = express.Router();
 
-router.get(
-    '/',
-    getDevice
-);
+router.use(authenticateRequest);
 
+router.get('/', getDevice);
 
 module.exports = router;

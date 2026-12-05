@@ -3,143 +3,45 @@ const express = require('express');
 const {
     handleTypeText,
     handlePressKey,
+    handleKeyDown,
+    handleKeyUp,
     handleKeyCombination,
-
     handleMouseMove,
     handleMouseClick,
     handleMouseDoubleClick,
     handleMouseDown,
     handleMouseUp,
+    handleMouseDrag,
     handleMouseScroll
 } = require('../controllers/input.controller');
 
+const {
+    authenticateRequest
+} = require('../middleware/auth.middleware');
+
+const {
+    inputActionLimiter
+} = require('../middleware/rate-limit.middleware');
+
 const router = express.Router();
 
+router.use(authenticateRequest);
+router.use(inputActionLimiter);
 
-/* =========================================================
-   KEYBOARD
-========================================================= */
+/* Keyboard */
+router.post('/keyboard/type', handleTypeText);
+router.post('/keyboard/press', handlePressKey);
+router.post('/keyboard/down', handleKeyDown);
+router.post('/keyboard/up', handleKeyUp);
+router.post('/keyboard/combination', handleKeyCombination);
 
-/*
-   POST /input/keyboard/type
-   Body:
-   {
-       "text": "Hello World"
-   }
-*/
-router.post(
-    '/keyboard/type',
-    handleTypeText
-);
-
-
-/*
-   POST /input/keyboard/press
-   Body:
-   {
-       "key": "enter"
-   }
-*/
-router.post(
-    '/keyboard/press',
-    handlePressKey
-);
-
-
-/*
-   POST /input/keyboard/combination
-   Body:
-   {
-       "keys": ["ctrl", "c"]
-   }
-*/
-router.post(
-    '/keyboard/combination',
-    handleKeyCombination
-);
-
-
-/* =========================================================
-   MOUSE
-========================================================= */
-
-/*
-   POST /input/mouse/move
-   Body:
-   {
-       "x": 500,
-       "y": 300
-   }
-*/
-router.post(
-    '/mouse/move',
-    handleMouseMove
-);
-
-
-/*
-   POST /input/mouse/click
-   Body:
-   {
-       "button": "left"
-   }
-*/
-router.post(
-    '/mouse/click',
-    handleMouseClick
-);
-
-
-/*
-   POST /input/mouse/double-click
-   Body:
-   {
-       "button": "left"
-   }
-*/
-router.post(
-    '/mouse/double-click',
-    handleMouseDoubleClick
-);
-
-
-/*
-   POST /input/mouse/down
-   Body:
-   {
-       "button": "left"
-   }
-*/
-router.post(
-    '/mouse/down',
-    handleMouseDown
-);
-
-
-/*
-   POST /input/mouse/up
-   Body:
-   {
-       "button": "left"
-   }
-*/
-router.post(
-    '/input/mouse/up',
-    handleMouseUp
-);
-
-
-/*
-   POST /input/mouse/scroll
-   Body:
-   {
-       "amount": 5
-   }
-*/
-router.post(
-    '/mouse/scroll',
-    handleMouseScroll
-);
-
+/* Mouse */
+router.post('/mouse/move', handleMouseMove);
+router.post('/mouse/click', handleMouseClick);
+router.post('/mouse/double-click', handleMouseDoubleClick);
+router.post('/mouse/down', handleMouseDown);
+router.post('/mouse/up', handleMouseUp);
+router.post('/mouse/drag', handleMouseDrag);
+router.post('/mouse/scroll', handleMouseScroll);
 
 module.exports = router;
