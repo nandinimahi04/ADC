@@ -107,6 +107,25 @@
 
 </article>
 
+
+<!-- Local AI -->
+
+<article class="stat-card">
+
+  <div class="stat-label">
+    LOCAL AI
+  </div>
+
+  <div class="stat-value compact" [class.good]="aiStatus === 'On'">
+    {{ aiStatus }}
+  </div>
+
+  <div class="stat-description">
+    {{ aiDetail }}
+  </div>
+
+</article>
+
   </section>
 
   <!-- ================================

@@ -111,6 +111,10 @@ export class DashboardComponent
 
   uptime = '00:00:00';
 
+  /** Local AI (Ollama) status, from GET /ai/status. */
+  aiStatus = 'Checking...';
+  aiDetail = '';
+
   private agentStartedAt = 0;
 
   private uptimeInterval?:
@@ -283,6 +287,7 @@ export class DashboardComponent
      * Load Desktop Agent state immediately.
      */
     this.refreshDashboard();
+    this.loadAiStatus();
 
     /**
      * Update actual Desktop Agent uptime
@@ -515,64 +520,28 @@ export class DashboardComponent
 
   /**
    * ================================
-   * STOP SERVER
+   * LOCAL AI STATUS
    * ================================
    */
 
-  stopServer(): void {
-
-    if (this.isExecuting) {
-      return;
-    }
-
-    if (
-      !confirm(
-        'Stop the Desktop Agent server?'
-      )
-    ) {
-      return;
-    }
-
-    this.isExecuting =
-      true;
-
-    this.desktopAgent
-      .stopServer()
-      .subscribe({
-
-        next: (response: any) => {
-
-          console.log(
-            'Stop server response:',
-            response
-          );
-
-          this.isExecuting =
-            false;
-
-          this.serverStatus =
-            'Stopping...';
-        },
-
-        error: (error: any) => {
-
-          console.error(
-            'Failed to stop Desktop Agent:',
-            error
-          );
-
-          this.isExecuting =
-            false;
-
-          alert(
-            this.getErrorMessage(
-              error,
-              'Unable to stop Desktop Agent.'
-            )
-          );
+  loadAiStatus(): void {
+    this.desktopAgent.getAiStatus().subscribe({
+      next: (response) => {
+        const data = response?.data ?? {};
+        const tier = data.hardware?.tier ? `${data.hardware.tier} tier` : '';
+        if (data.available) {
+          this.aiStatus = 'On';
+          this.aiDetail = [data.model?.id, data.model?.attribution, tier].filter(Boolean).join(' · ');
+        } else {
+          this.aiStatus = data.provider === 'none' ? 'Off' : 'Unavailable';
+          this.aiDetail = ['rule-based commands', tier].filter(Boolean).join(' · ');
         }
-
-      });
+      },
+      error: () => {
+        this.aiStatus = 'Unknown';
+        this.aiDetail = 'sign in to view';
+      }
+    });
   }
 
 

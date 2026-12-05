@@ -154,14 +154,6 @@ export class DesktopAgentService {
     );
   }
 
-  getSystemInfo():
-    Observable<DesktopAgentResponse> {
-
-    return this.http.get<DesktopAgentResponse>(
-      `${this.baseUrl}/local/system/info`
-    );
-  }
-
   /**
    * ============================
    * PAIRING
@@ -185,25 +177,15 @@ export class DesktopAgentService {
 
   /**
    * ============================
-   * SERVER
+   * LOCAL AI (status only; planning is done for paired phones)
    * ============================
    */
 
-  disconnectDevice():
+  getAiStatus():
     Observable<DesktopAgentResponse> {
 
-    return this.http.post<DesktopAgentResponse>(
-      `${this.baseUrl}/server/disconnect-local`,
-      {}
-    );
-  }
-
-  stopServer():
-    Observable<DesktopAgentResponse> {
-
-    return this.http.post<DesktopAgentResponse>(
-      `${this.baseUrl}/server/stop`,
-      {}
+    return this.http.get<DesktopAgentResponse>(
+      `${this.baseUrl}/ai/status`
     );
   }
 
