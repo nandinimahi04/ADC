@@ -1,5 +1,7 @@
 import { Injectable } from '@angular/core';
 import { DeviceNameService } from './device-name.service';
+import { PinnedTransportService } from './pinned-transport.service';
+import { environment } from '../../environments/environment';
 
 export interface DesktopPairingData {
   type: string;
@@ -7,6 +9,8 @@ export interface DesktopPairingData {
   deviceId: string;
   ipAddress: string;
   port: number;
+  protocol?: 'http' | 'https';
+  certFingerprint?: string | null;
   pairingToken: string;
   timestamp: string;
   expiresAt: string;
@@ -32,18 +36,30 @@ export interface PairingResponse {
 export class PairingService {
 
 
-  constructor( private deviceNameService: DeviceNameService ) {}
+  constructor(
+    private deviceNameService: DeviceNameService,
+    private transport: PinnedTransportService
+  ) {}
 
   /**
    * Verify the Android device with
    * the Desktop Agent.
    */
   async verifyPairing(
-    pairingData: DesktopPairingData
+    pairingData: DesktopPairingData,
+    pairingPin?: string
   ): Promise<PairingResponse> {
 
+    const protocol = pairingData.protocol === 'https' ? 'https' : 'http';
+    if (environment.production && protocol !== 'https') {
+      throw new Error('Production mobile builds require HTTPS pairing.');
+    }
+    if (protocol === 'https' && !pairingData.certFingerprint) {
+      throw new Error('QR code is missing the HTTPS certificate fingerprint.');
+    }
+
     const url =
-      `http://${pairingData.ipAddress}:${pairingData.port}/pair/verify`;
+      `${protocol}://${pairingData.ipAddress}:${pairingData.port}/pair/verify`;
 
     console.log(
       'Connecting to Desktop Agent:',
@@ -57,13 +73,14 @@ export class PairingService {
 
 
     const response =
-      await fetch(url, {
+      await this.transport.request({
+        url,
         method: 'POST',
-
+        certFingerprint: pairingData.certFingerprint ?? null,
+        protocol,
         headers: {
           'Content-Type': 'application/json'
         },
-
         body: JSON.stringify({
 
           // Desktop device identity
@@ -74,6 +91,9 @@ export class PairingService {
           pairingToken:
             pairingData.pairingToken,
 
+          // 6-digit pairing PIN displayed on desktop screen
+          ...(pairingPin ? { pairingPin: pairingPin.trim() } : {}),
+
           // Android device name
           deviceName:
            androidDeviceName
@@ -82,7 +102,7 @@ export class PairingService {
       });
 
     const result =
-      await response.json();
+      await response.json<PairingResponse>();
 
     console.log(
       'Pairing response:',

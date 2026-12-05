@@ -1,11 +1,22 @@
 import { Injectable } from '@angular/core';
 import { PairedDevicesService } from './paired-devices.service';
 import { HistoryService } from './history.service';
+import { SecureStorageService, StoredDesktopAuth } from './secure-storage.service';
+import { PinnedTransportService } from './pinned-transport.service';
 
 export interface DesktopResponse {
   success: boolean;
   message: string;
   data?: unknown;
+}
+
+export interface ConfirmationChallenge {
+  challengeId: string;
+  confirmToken: string;
+  operation: string;
+  riskLevel: string;
+  argsHash: string;
+  expiresAt: string;
 }
 
 export interface PairingStatusResponse {
@@ -31,22 +42,25 @@ interface PairedDevice {
   deviceName: string;
   ipAddress: string;
   port: number;
+  protocol?: 'http' | 'https';
+  certFingerprint?: string | null;
 }
 
-interface DesktopAuthentication {
-  accessToken: string;
-  tokenType: string;
-  expiresAt: string;
-}
+type DesktopAuthentication = StoredDesktopAuth;
 
 @Injectable({
   providedIn: 'root'
 })
 export class DesktopAgentService {
 
+  private readonly TOKEN_REFRESH_WINDOW_MS = 60 * 60 * 1000;
+  private refreshInFlight: Promise<DesktopAuthentication | null> | null = null;
+
   constructor(
     private pairedDevices: PairedDevicesService,
-    private history: HistoryService
+    private history: HistoryService,
+    private secureStorage: SecureStorageService,
+    private transport: PinnedTransportService
   ) {}
 
   // ============================================================
@@ -63,30 +77,116 @@ export class DesktopAgentService {
     return JSON.parse(stored) as PairedDevice;
   }
 
-  private getAuthentication(): DesktopAuthentication {
-    const stored = localStorage.getItem('desktop_authentication');
+  private async getAuthentication(allowRefresh = true): Promise<DesktopAuthentication> {
+    const device = this.getPairedDevice();
+    const auth = await this.secureStorage.getDeviceAuth(device.deviceId);
 
-    if (!stored) {
+    if (!auth?.accessToken) {
       throw new Error(
         'Desktop authentication not found. Please pair again.'
       );
     }
 
-    return JSON.parse(stored) as DesktopAuthentication;
+    if (allowRefresh && auth.expiresAt) {
+      const remainingMs = new Date(auth.expiresAt).getTime() - Date.now();
+      if (Number.isFinite(remainingMs) && remainingMs > 0 && remainingMs < this.TOKEN_REFRESH_WINDOW_MS) {
+        const rotated = await this.tryRotateToken(device, auth);
+        if (rotated) {
+          return rotated;
+        }
+      }
+    }
+
+    return auth;
   }
 
-  private getDesktopBaseUrl(): string {
-    const device = this.getPairedDevice();
+  private async tryRotateToken(
+    device: PairedDevice,
+    currentAuth: DesktopAuthentication
+  ): Promise<DesktopAuthentication | null> {
+    if (this.refreshInFlight) {
+      return this.refreshInFlight;
+    }
 
-    return `http://${device.ipAddress}:${device.port}`;
+    this.refreshInFlight = (async () => {
+      try {
+        const response = await this.transport.request({
+          url: `${this.getDesktopBaseUrl(device)}/pair/refresh`,
+          method: 'POST',
+          protocol: device.protocol === 'https' ? 'https' : 'http',
+          certFingerprint: device.certFingerprint ?? null,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${currentAuth.accessToken}`
+          },
+          body: JSON.stringify({})
+        });
+        if (!response.ok) {
+          return null;
+        }
+        const json = await response.json() as {
+          success?: boolean;
+          data?: { authentication?: DesktopAuthentication };
+        };
+        const nextAuth = json?.data?.authentication;
+        if (json?.success && nextAuth?.accessToken) {
+          await this.secureStorage.setDeviceAuth(device.deviceId, nextAuth);
+          return nextAuth;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        this.refreshInFlight = null;
+      }
+    })();
+
+    return this.refreshInFlight;
   }
 
-  private getAuthHeaders(): HeadersInit {
-    const authentication = this.getAuthentication();
+  private getDesktopBaseUrl(device = this.getPairedDevice()): string {
+    const protocol = device.protocol === 'https' ? 'https' : 'http';
+    return `${protocol}://${device.ipAddress}:${device.port}`;
+  }
+
+  private async getAuthHeaders(allowRefresh = true): Promise<Record<string, string>> {
+    const authentication = await this.getAuthentication(allowRefresh);
 
     return {
       'Authorization': `Bearer ${authentication.accessToken}`
     };
+  }
+
+  // ============================================================
+  // CONFIRMATION CHALLENGES
+  // ============================================================
+
+  async requestConfirmationChallenge(
+    operation: string,
+    args: Record<string, unknown> = {}
+  ): Promise<ConfirmationChallenge> {
+    const res = await this.authedJsonFetch('/confirm/challenge', {
+      method: 'POST',
+      body: JSON.stringify({ operation, args })
+    });
+
+    const data = res.data as ConfirmationChallenge | undefined;
+    if (!data?.confirmToken) {
+      throw new Error('Desktop Agent failed to issue confirmation challenge.');
+    }
+    return data;
+  }
+
+  private async resolveConfirmToken(
+    explicitToken: string | undefined,
+    operation: string,
+    args: Record<string, unknown>
+  ): Promise<string> {
+    if (explicitToken) {
+      return explicitToken;
+    }
+    const challenge = await this.requestConfirmationChallenge(operation, args);
+    return challenge.confirmToken;
   }
 
   // ============================================================
@@ -97,18 +197,19 @@ export class DesktopAgentService {
 
     try {
 
-      const baseUrl = this.getDesktopBaseUrl();
+      const device = this.getPairedDevice();
+      const baseUrl = this.getDesktopBaseUrl(device);
+      const authHeaders = await this.getAuthHeaders();
 
-      const response = await fetch(
-        `${baseUrl}/pair/status`,
-        {
-          method: 'GET',
-          headers: {
-            ...this.getAuthHeaders()
-          },
-          cache: 'no-store'
+      const response = await this.transport.request({
+        url: `${baseUrl}/pair/status`,
+        method: 'GET',
+        protocol: device.protocol === 'https' ? 'https' : 'http',
+        certFingerprint: device.certFingerprint ?? null,
+        headers: {
+          ...authHeaders
         }
-      );
+      });
 
       let result: PairingStatusResponse;
 
@@ -132,10 +233,6 @@ export class DesktopAgentService {
 
       }
 
-      // --------------------------------------------------------
-      // Authentication expired / revoked
-      // --------------------------------------------------------
-
       if (response.status === 401) {
 
         console.warn(
@@ -157,10 +254,6 @@ export class DesktopAgentService {
         };
       }
 
-      // --------------------------------------------------------
-      // Other HTTP errors
-      // --------------------------------------------------------
-
       if (!response.ok) {
 
         throw new Error(
@@ -169,10 +262,6 @@ export class DesktopAgentService {
         );
 
       }
-
-      // --------------------------------------------------------
-      // Desktop says device is disconnected
-      // --------------------------------------------------------
 
       if (
         result?.data?.paired === false ||
@@ -213,10 +302,10 @@ export class DesktopAgentService {
 
   async clearLocalPairing(): Promise<void> {
 
-    // Also drop this desktop from the paired-devices list.
     const activeId = this.pairedDevices.getActiveId();
 
     if (activeId) {
+      await this.secureStorage.removeDeviceAuth(activeId);
       this.pairedDevices.forget(activeId, false);
     }
 
@@ -239,37 +328,13 @@ export class DesktopAgentService {
 
     try {
 
-      const device = this.getPairedDevice();
-      const authentication = this.getAuthentication();
-
-      const url =
-        `http://${device.ipAddress}:${device.port}/application`;
-
-      const response = await fetch(
-        url,
-        {
-          method: 'POST',
-
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${authentication.accessToken}`
-          },
-
-          body: JSON.stringify({
-            action: 'open',
-            application
-          })
-        }
-      );
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          result?.message ||
-          `Command failed (${response.status})`
-        );
-      }
+      const result = await this.authedJsonFetch('/application', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'open',
+          application
+        })
+      });
 
       await this.history.record(
         'application',
@@ -278,7 +343,7 @@ export class DesktopAgentService {
         result?.message || ''
       );
 
-      return result as DesktopResponse;
+      return result;
 
     } catch (error) {
 
@@ -294,6 +359,55 @@ export class DesktopAgentService {
   }
 
   // ============================================================
+  // CLOSE APPLICATION
+  // ============================================================
+
+  async closeApplication(
+    application: string,
+    confirmToken?: string
+  ): Promise<DesktopResponse> {
+
+    const command = `close:${application}`;
+
+    try {
+      const token = await this.resolveConfirmToken(confirmToken, 'application.close', {
+        action: 'close',
+        application: application.trim().toLowerCase()
+      });
+
+      const result = await this.authedJsonFetch('/application', {
+        method: 'POST',
+        headers: {
+          'X-ADC-Confirm-Token': token
+        },
+        body: JSON.stringify({
+          action: 'close',
+          application
+        })
+      });
+
+      await this.history.record(
+        'application',
+        command,
+        'success',
+        result?.message || ''
+      );
+
+      return result;
+
+    } catch (error) {
+      await this.history.record(
+        'application',
+        command,
+        'failed',
+        error instanceof Error ? error.message : 'Close command failed'
+      );
+
+      throw error;
+    }
+  }
+
+  // ============================================================
   // SYSTEM COMMAND  (saved to phone history)
   // ============================================================
 
@@ -302,41 +416,24 @@ export class DesktopAgentService {
       | 'shutdown'
       | 'restart'
       | 'lock'
-      | 'sleep'
+      | 'sleep',
+    confirmToken?: string
   ): Promise<DesktopResponse> {
 
     try {
+      const token = await this.resolveConfirmToken(confirmToken, 'system.power', {
+        command
+      });
 
-      const device = this.getPairedDevice();
-      const authentication = this.getAuthentication();
-
-      const url =
-        `http://${device.ipAddress}:${device.port}/system`;
-
-      const response = await fetch(
-        url,
-        {
-          method: 'POST',
-
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${authentication.accessToken}`
-          },
-
-          body: JSON.stringify({
-            command
-          })
-        }
-      );
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          result?.message ||
-          `System command failed (${response.status})`
-        );
-      }
+      const result = await this.authedJsonFetch('/system', {
+        method: 'POST',
+        headers: {
+          'X-ADC-Confirm-Token': token
+        },
+        body: JSON.stringify({
+          command
+        })
+      });
 
       await this.history.record(
         'system',
@@ -345,7 +442,7 @@ export class DesktopAgentService {
         result?.message || ''
       );
 
-      return result as DesktopResponse;
+      return result;
 
     } catch (error) {
 
@@ -365,38 +462,233 @@ export class DesktopAgentService {
   // ============================================================
 
   async getSystemInfo(): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/system/info', {
+      method: 'GET',
+      cache: 'no-store'
+    });
+  }
 
-    const device = this.getPairedDevice();
-    const authentication = this.getAuthentication();
+  // ============================================================
+  // SYSTEM MAINTENANCE & LOGS
+  // ============================================================
 
-    const url =
-      `http://${device.ipAddress}:${device.port}/system/info`;
+  async cleanupTempFiles(): Promise<DesktopResponse> {
+    try {
+      const result = await this.authedJsonFetch('/system/cleanup-temp', {
+        method: 'POST',
+        body: JSON.stringify({})
+      });
 
-    const response = await fetch(
-      url,
-      {
-        method: 'GET',
-
-        headers: {
-          'Authorization': `Bearer ${authentication.accessToken}`
-        },
-
-        cache: 'no-store'
-      }
-    );
-
-    const result = await response.json();
-
-    if (!response.ok) {
-
-      throw new Error(
-        result?.message ||
-        `Failed to get system information (${response.status})`
+      const data = result.data as { message?: string } | undefined;
+      await this.history.record(
+        'system',
+        'cleanup-temp',
+        'success',
+        data?.message || result.message || 'Temporary files cleaned.'
       );
 
+      return result;
+    } catch (error) {
+      await this.history.record(
+        'system',
+        'cleanup-temp',
+        'failed',
+        error instanceof Error ? error.message : 'Temp cleanup failed'
+      );
+      throw error;
+    }
+  }
+
+  async getLogs(limit = 20): Promise<DesktopResponse> {
+    return this.authedJsonFetch(`/logs?limit=${encodeURIComponent(String(limit))}`, {
+      method: 'GET',
+      cache: 'no-store'
+    });
+  }
+
+  async clearLogs(confirmToken?: string): Promise<DesktopResponse> {
+    const token = await this.resolveConfirmToken(confirmToken, 'logs.clear', {});
+    return this.authedJsonFetch('/logs', {
+      method: 'DELETE',
+      headers: {
+        'X-ADC-Confirm-Token': token
+      }
+    });
+  }
+
+  // ============================================================
+  // FILE OPERATIONS
+  // ============================================================
+
+  async getAllowedRoots(): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/files/allowed-roots', {
+      method: 'GET',
+      cache: 'no-store'
+    });
+  }
+
+  async listDrives(): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/files/drives', {
+      method: 'GET',
+      cache: 'no-store'
+    });
+  }
+
+  async listDirectory(path: string): Promise<DesktopResponse> {
+    return this.authedJsonFetch(`/files/list?path=${encodeURIComponent(path)}`, {
+      method: 'GET',
+      cache: 'no-store'
+    });
+  }
+
+  async openFile(path: string): Promise<DesktopResponse> {
+    const result = await this.authedJsonFetch('/files/open', {
+      method: 'POST',
+      body: JSON.stringify({ path })
+    });
+    await this.history.record('system', `open-file:${path}`, 'success', result.message || '');
+    return result;
+  }
+
+  async closeFile(path: string, confirmToken?: string): Promise<DesktopResponse> {
+    const token = await this.resolveConfirmToken(confirmToken, 'files.close', { path: path.trim() });
+    const result = await this.authedJsonFetch('/files/close', {
+      method: 'POST',
+      headers: {
+        'X-ADC-Confirm-Token': token
+      },
+      body: JSON.stringify({ path })
+    });
+    await this.history.record('system', `close-file:${path}`, 'success', result.message || '');
+    return result;
+  }
+
+  async createFolder(path: string, name: string): Promise<DesktopResponse> {
+    const result = await this.authedJsonFetch('/files/folder', {
+      method: 'POST',
+      body: JSON.stringify({ path, name })
+    });
+    await this.history.record('system', `mkdir:${name}`, 'success', result.message || '');
+    return result;
+  }
+
+  async renameItem(path: string, newName: string): Promise<DesktopResponse> {
+    const result = await this.authedJsonFetch('/files/rename', {
+      method: 'POST',
+      body: JSON.stringify({ path, newName })
+    });
+    await this.history.record('system', `rename:${newName}`, 'success', result.message || '');
+    return result;
+  }
+
+  async deleteItem(path: string, confirmToken?: string): Promise<DesktopResponse> {
+    const token = await this.resolveConfirmToken(confirmToken, 'files.delete', { path: path.trim() });
+    const result = await this.authedJsonFetch('/files/item', {
+      method: 'DELETE',
+      headers: {
+        'X-ADC-Confirm-Token': token
+      },
+      body: JSON.stringify({ path })
+    });
+    await this.history.record('system', `delete:${path}`, 'success', result.message || '');
+    return result;
+  }
+
+  // ============================================================
+  // MOUSE OPERATIONS
+  // ============================================================
+
+  async moveMouse(payload: { x?: number; y?: number; dx?: number; dy?: number }): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/input/mouse/move', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async clickMouse(payload: { button?: 'left' | 'right' | 'middle'; x?: number; y?: number } = {}): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/input/mouse/click', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async doubleClickMouse(payload: { button?: 'left' | 'right' | 'middle'; x?: number; y?: number } = {}): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/input/mouse/double-click', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async dragMouse(payload: {
+    fromX?: number;
+    fromY?: number;
+    toX?: number;
+    toY?: number;
+    dx?: number;
+    dy?: number;
+    button?: 'left' | 'right' | 'middle';
+  }): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/input/mouse/drag', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async scrollMouse(payload: {
+    amount?: number;
+    direction?: 'up' | 'down' | 'left' | 'right';
+    deltaX?: number;
+    deltaY?: number;
+  }): Promise<DesktopResponse> {
+    return this.authedJsonFetch('/input/mouse/scroll', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  }
+
+  private async authedJsonFetch(path: string, init: RequestInit): Promise<DesktopResponse> {
+    const device = this.getPairedDevice();
+    const baseUrl = this.getDesktopBaseUrl(device);
+    const authHeaders = await this.getAuthHeaders();
+
+    const headers: Record<string, string> = {
+      ...authHeaders,
+      ...(init.headers as Record<string, string> | undefined)
+    };
+
+    if (init.body !== undefined && !headers['Content-Type']) {
+      headers['Content-Type'] = 'application/json';
     }
 
-    return result as DesktopResponse;
+    const response = await this.transport.request({
+      url: `${baseUrl}${path}`,
+      method: init.method || 'GET',
+      protocol: device.protocol === 'https' ? 'https' : 'http',
+      certFingerprint: device.certFingerprint ?? null,
+      headers,
+      body: typeof init.body === 'string' ? init.body : undefined
+    });
+
+    if (response.status === 401) {
+      await this.clearLocalPairing();
+      throw new Error('Authentication expired or was revoked. Please pair again.');
+    }
+
+    let result: DesktopResponse;
+    try {
+      result = (await response.json()) as DesktopResponse;
+    } catch {
+      result = {
+        success: response.ok,
+        message: response.ok ? 'OK' : `Request failed (${response.status})`
+      };
+    }
+
+    if (!response.ok || result.success === false) {
+      throw new Error(result?.message || `Request failed (${response.status})`);
+    }
+
+    return result;
   }
 
   // ============================================================
@@ -410,29 +702,27 @@ export class DesktopAgentService {
     try {
 
       const device = this.getPairedDevice();
-      const authentication = this.getAuthentication();
+      const baseUrl = this.getDesktopBaseUrl(device);
+      const authHeaders = await this.getAuthHeaders(false);
 
-      const url =
-        `http://${device.ipAddress}:${device.port}/pair/unpair`;
+      const url = `${baseUrl}/pair/unpair`;
 
       console.log(
         'Sending disconnect request to Desktop Agent:',
         url
       );
 
-      const response = await fetch(
+      const response = await this.transport.request({
         url,
-        {
-          method: 'POST',
-
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${authentication.accessToken}`
-          },
-
-          body: JSON.stringify({})
-        }
-      );
+        method: 'POST',
+        protocol: device.protocol === 'https' ? 'https' : 'http',
+        certFingerprint: device.certFingerprint ?? null,
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders
+        },
+        body: JSON.stringify({})
+      });
 
       let result: DesktopResponse | null = null;
 
@@ -477,15 +767,10 @@ export class DesktopAgentService {
 
     } finally {
 
-      // Always remove mobile-side pairing data.
       await this.clearLocalPairing();
 
     }
 
-    /*
-     * Even if the Desktop Agent was unreachable,
-     * the mobile application is now locally disconnected.
-     */
     if (disconnectError) {
 
       throw disconnectError;

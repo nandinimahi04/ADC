@@ -11,15 +11,17 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
 
-        // Register custom DeviceName plugin
+        // Register custom plugins
         registerPlugin(DeviceNamePlugin.class);
+        registerPlugin(SecureStoragePlugin.class);
+        registerPlugin(PinnedHttpPlugin.class);
 
         super.onCreate(savedInstanceState);
 
         WebSettings settings = getBridge().getWebView().getSettings();
 
         settings.setMixedContentMode(
-                WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                WebSettings.MIXED_CONTENT_NEVER_ALLOW
         );
 
         // Same text size on every phone: ignore the system "Font size" setting.

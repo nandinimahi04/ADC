@@ -1,4 +1,6 @@
 import { Injectable } from '@angular/core';
+import { SecureStorageService, StoredDesktopAuth } from './secure-storage.service';
+import { PinnedTransportService } from './pinned-transport.service';
 
 /*
  * ============================================================
@@ -24,12 +26,8 @@ interface PairedDevice {
   deviceName: string;
   ipAddress: string;
   port: number;
-}
-
-interface DesktopAuthentication {
-  accessToken: string;
-  tokenType: string;
-  expiresAt: string;
+  protocol?: 'http' | 'https';
+  certFingerprint?: string | null;
 }
 
 export interface KeyboardResponse {
@@ -49,8 +47,13 @@ export class KeyboardService {
   /** Called when any queued request fails. */
   onError: ((message: string) => void) | null = null;
 
+  constructor(
+    private secureStorage: SecureStorageService,
+    private transport: PinnedTransportService
+  ) {}
+
   // ============================================================
-  // LOCAL PAIRING DATA (same storage keys as DesktopAgentService)
+  // LOCAL PAIRING DATA (metadata in localStorage, token in SecureStorage)
   // ============================================================
 
   private getPairedDevice(): PairedDevice {
@@ -63,19 +66,19 @@ export class KeyboardService {
     return JSON.parse(stored) as PairedDevice;
   }
 
-  private getAuthentication(): DesktopAuthentication {
-    const stored = localStorage.getItem('desktop_authentication');
+  private async getAuthentication(deviceId: string): Promise<StoredDesktopAuth> {
+    const auth = await this.secureStorage.getDeviceAuth(deviceId);
 
-    if (!stored) {
+    if (!auth?.accessToken) {
       throw new Error('Desktop authentication not found. Please pair again.');
     }
 
-    return JSON.parse(stored) as DesktopAuthentication;
+    return auth;
   }
 
-  private getBaseUrl(): string {
-    const device = this.getPairedDevice();
-    return `http://${device.ipAddress}:${device.port}`;
+  private getBaseUrl(device: PairedDevice): string {
+    const protocol = device.protocol === 'https' ? 'https' : 'http';
+    return `${protocol}://${device.ipAddress}:${device.port}`;
   }
 
   // ============================================================
@@ -84,19 +87,20 @@ export class KeyboardService {
 
   private async post(path: string, body: unknown): Promise<KeyboardResponse> {
 
-    const authentication = this.getAuthentication();
+    const device = this.getPairedDevice();
+    const authentication = await this.getAuthentication(device.deviceId);
 
-    const response = await fetch(
-      `${this.getBaseUrl()}/input${path}`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${authentication.accessToken}`
-        },
-        body: JSON.stringify(body)
-      }
-    );
+    const response = await this.transport.request({
+      url: `${this.getBaseUrl(device)}/input${path}`,
+      method: 'POST',
+      protocol: device.protocol === 'https' ? 'https' : 'http',
+      certFingerprint: device.certFingerprint ?? null,
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${authentication.accessToken}`
+      },
+      body: JSON.stringify(body)
+    });
 
     let result: KeyboardResponse;
 
