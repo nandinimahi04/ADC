@@ -1,6 +1,7 @@
 const express = require('express');
 
 const {
+    getRoots,
     getDrives,
     getDirectory,
     open,
@@ -14,10 +15,16 @@ const {
     authenticateRequest
 } = require('../middleware/auth.middleware');
 
+const {
+    sensitiveActionLimiter
+} = require('../middleware/rate-limit.middleware');
+
 const router = express.Router();
 
 router.use(authenticateRequest);
+router.use(sensitiveActionLimiter);
 
+router.get('/allowed-roots', getRoots);
 router.get('/drives', getDrives);
 router.get('/list', getDirectory);
 router.post('/open', open);

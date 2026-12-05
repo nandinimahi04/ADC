@@ -1,105 +1,66 @@
 const {
+    DISPLAY_NAMES,
+    normalizeApplicationName,
     executeApplicationCommand
 } = require('../services/application.service');
 
+const {
+    assertOperationConfirmed
+} = require('../services/confirmation.service');
 
-/**
- * Execute an application command.
- *
- * POST /application
- *
- * Example:
- *
- * {
- *   "action": "open",
- *   "application": "chrome"
- * }
- */
-async function executeApplication(
-    req,
-    res
-) {
+const {
+    HttpError,
+    getObjectBody,
+    requireNonEmptyString,
+    sendError
+} = require('../utils/http.util');
 
+async function executeApplication(req, res) {
     try {
+        const body = getObjectBody(req);
+        const action = requireNonEmptyString(body.action, 'action', 32).toLowerCase();
+        const application = requireNonEmptyString(body.application, 'application', 64);
+        const normalizedApplication = normalizeApplicationName(application);
 
-        const {
-            action,
-            application
-        } = req.body;
-
-
-        /**
-         * Validate request body.
-         */
-        if (!action || !application) {
-
-            return res.status(400).json({
-
-                success: false,
-
-                message:
-                    'action and application are required'
-
-            });
-
+        if (!['open', 'close'].includes(action)) {
+            throw new HttpError(
+                400,
+                `Unsupported application action: ${action || '(empty)'}. Use "open" or "close".`
+            );
         }
 
-
-        /**
-         * Execute command.
-         */
-        const result =
-            await executeApplicationCommand(
-                action,
-                application
+        if (!Object.prototype.hasOwnProperty.call(DISPLAY_NAMES, normalizedApplication)) {
+            throw new HttpError(
+                400,
+                `Unsupported application: ${normalizedApplication || '(empty)'}.`
             );
+        }
 
+        if (action === 'close' && req.device) {
+            assertOperationConfirmed(req, 'application.close', {
+                action: 'close',
+                application: normalizedApplication
+            });
+        }
+
+        const result = await executeApplicationCommand(action, normalizedApplication);
 
         return res.status(200).json({
-
             success: true,
-
-            message:
-                result.message,
-
+            message: result.message,
             data: {
-
-                application:
-                    result.application,
-
-                action
-
+                application: result.application,
+                action: result.action,
+                ...(result.pid !== undefined && { pid: result.pid }),
+                ...(result.closedPids !== undefined && { closedPids: result.closedPids })
             },
-
-            executedBy:
-                req.device
-
+            executedBy: req.device
         });
-
+    } catch (error) {
+        console.error('Application Controller Error:', error);
+        return sendError(res, error, 'Application command failed', 500);
     }
-
-    catch (error) {
-
-        console.error(
-            'Application Controller Error:',
-            error
-        );
-
-
-        return res.status(500).json({
-
-            success: false,
-
-            message:
-                error.message ||
-                'Application command failed'
-
-        });
-
-    }
-
 }
-
 
 module.exports = {
     executeApplication

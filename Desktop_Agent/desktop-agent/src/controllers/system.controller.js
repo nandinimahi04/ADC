@@ -1,100 +1,73 @@
-const {executeSystemCommand,cleanupTempFiles} =
-    require('../services/system.service');
+const {
+    SYSTEM_COMMANDS,
+    executeSystemCommand,
+    cleanupTempFiles
+} = require('../services/system.service');
 
+const {
+    assertOperationConfirmed
+} = require('../services/confirmation.service');
 
-/**
- * Handle system control requests.
- *
- * POST /system
- *
- * Body:
- *
- * {
- *   "command": "shutdown" | "restart" | "lock" | "sleep"
- * }
- */
-async function controlSystem(req, res) {
+const {
+    getSystemInfoAsync
+} = require('../config/device.config');
+
+const {
+    HttpError,
+    getObjectBody,
+    requireNonEmptyString,
+    sendError
+} = require('../utils/http.util');
+
+async function getSystemInfo(req, res) {
+    res.set(
+        'Cache-Control',
+        'no-store, no-cache, must-revalidate, proxy-revalidate'
+    );
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
 
     try {
-
-        const { command } = req.body;
-
-
-        // Validate request
-        if (!command) {
-
-            return res.status(400).json({
-
-                success: false,
-
-                message:
-                    'command is required'
-
-            });
-
-        }
-
-
-        const allowedCommands = [
-            'shutdown',
-            'restart',
-            'lock',
-            'sleep'
-        ];
-
-        if (!allowedCommands.includes(command)) {
-
-            return res.status(400).json({
-
-                success: false,
-
-                message:
-                    `Invalid command. Allowed: ${allowedCommands.join(', ')}`
-
-            });
-
-        }
-
-
-        const result =
-            await executeSystemCommand(
-                command
-            );
-
+        const data = await getSystemInfoAsync();
 
         return res.status(200).json({
-
             success: true,
+            data
+        });
+    } catch (error) {
+        console.error('System information error:', error);
+        return sendError(res, error, 'Unable to get system information', 500);
+    }
+}
 
-            message:
-                `${command} executed successfully`,
+async function controlSystem(req, res) {
+    try {
+        const body = getObjectBody(req);
+        const command = requireNonEmptyString(body.command, 'command', 32).toLowerCase();
 
+        if (!Object.prototype.hasOwnProperty.call(SYSTEM_COMMANDS, command)) {
+            throw new HttpError(
+                400,
+                `Invalid command. Allowed: ${Object.keys(SYSTEM_COMMANDS).join(', ')}`
+            );
+        }
+
+        if (req.device) {
+            assertOperationConfirmed(req, 'system.power', { command });
+        }
+
+        const result = await executeSystemCommand(command);
+
+        return res.status(200).json({
+            success: true,
+            message: `${command} executed successfully`,
             data: result
-
         });
-
+    } catch (error) {
+        console.error('System Controller Error:', error);
+        const defaultStatus = error instanceof HttpError ? error.statusCode : 500;
+        return sendError(res, error, 'Failed to execute system command', defaultStatus);
     }
-
-    catch (error) {
-
-        console.error(
-            'System Controller Error:',
-            error
-        );
-
-
-        return res.status(500).json({
-
-            success: false,
-
-            message:
-                error.message ||
-                'Failed to execute system command'
-
-        });
-
-    }
-
 }
 
 async function cleanupTemp(req, res) {
@@ -106,21 +79,13 @@ async function cleanupTemp(req, res) {
             data: result
         });
     } catch (error) {
-        console.error(
-            'Temporary file cleanup error:',
-            error
-        );
-
-        return res.status(500).json({
-            success: false,
-            message:
-                error.message ||
-                'Failed to clean temporary files'
-        });
+        console.error('Temporary file cleanup error:', error);
+        return sendError(res, error, 'Failed to clean temporary files', 500);
     }
 }
 
 module.exports = {
+    getSystemInfo,
     controlSystem,
     cleanupTemp
 };

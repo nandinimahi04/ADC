@@ -1,16 +1,14 @@
 const { spawn } = require('child_process');
 const fs = require('fs');
+const fsp = fs.promises;
 const path = require('path');
 
-const {
-    addCommandHistory
-} = require('./database.service');
+const { addCommandHistory } = require('./database.service');
+const { HttpError } = require('../utils/http.util');
 
 /**
  * Supported system commands.
- *
- * Each command maps to a safe, explicit
- * Windows operation.
+ * Each command maps to a safe, explicit Windows operation.
  */
 const SYSTEM_COMMANDS = {
     shutdown: {
@@ -38,45 +36,47 @@ const SYSTEM_COMMANDS = {
     }
 };
 
-
-/**
- * Execute a supported Windows system command.
- */
-function executeSystemCommand(command) {
+function executeSystemCommand(rawCommand) {
     return new Promise((resolve, reject) => {
-        const config = SYSTEM_COMMANDS[command];
-
-        if (!config) {
-            const error = new Error(
-                `Unsupported system command: ${command}`
-            );
-
-            addCommandHistory(
-                'system',
-                command,
-                'failed',
-                error.message
-            );
-
+        if (typeof rawCommand !== 'string' || !rawCommand.trim()) {
+            const error = new HttpError(400, 'command is required');
+            addCommandHistory('system', String(rawCommand || ''), 'failed', error.message);
             return reject(error);
         }
 
-        console.log(
-            `Executing system command: ${command}`,
-            `(${config.description})`
-        );
+        const command = rawCommand.trim().toLowerCase();
+        const config = SYSTEM_COMMANDS[command];
 
-        const process = spawn(
-            config.command,
-            config.args,
-            {
-                detached: true,
-                windowsHide: true,
-                shell: false
-            }
-        );
+        if (!config) {
+            const error = new HttpError(
+                400,
+                `Invalid command. Allowed: ${Object.keys(SYSTEM_COMMANDS).join(', ')}`
+            );
 
-        process.once('error', (error) => {
+            addCommandHistory('system', command, 'failed', error.message);
+            return reject(error);
+        }
+
+        if (process.platform !== 'win32') {
+            const error = new HttpError(501, 'System commands are supported on Windows only.');
+            addCommandHistory('system', command, 'failed', error.message);
+            return reject(error);
+        }
+
+        console.log(`Executing system command: ${command} (${config.description})`);
+
+        const child = spawn(config.command, config.args, {
+            detached: true,
+            windowsHide: true,
+            shell: false
+        });
+
+        let settled = false;
+
+        child.once('error', (error) => {
+            if (settled) return;
+            settled = true;
+
             addCommandHistory(
                 'system',
                 command,
@@ -87,237 +87,211 @@ function executeSystemCommand(command) {
             reject(error);
         });
 
-        process.once('spawn', () => {
-    process.unref();
+        child.once('spawn', () => {
+            if (settled) return;
+            settled = true;
 
-    addCommandHistory(
-        'system',
-        command,
-        'success',
-        `System command "${command}" started successfully`
-    );
+            child.unref();
 
-    resolve({
-        command,
-        description: config.description,
-        status: 'executed'
-    });
-});
+            addCommandHistory(
+                'system',
+                command,
+                'success',
+                `System command "${command}" started successfully`
+            );
+
+            resolve({
+                command,
+                description: config.description,
+                status: 'executed'
+            });
+        });
     });
 }
 
-
 /**
- * Get the Windows temporary directories.
- *
- * Only these predefined locations are allowed.
- * No path supplied by the mobile application is used.
+ * Get the predefined Windows temporary directories.
+ * Deduplicated case-insensitively so %TEMP% and %TMP% are not cleaned twice.
  */
 function getTempDirectories() {
-    const directories = new Set();
-
     if (process.platform !== 'win32') {
         return [];
     }
 
-    if (process.env.TEMP) {
-        directories.add(path.resolve(process.env.TEMP));
-    }
+    const candidates = [];
+    if (process.env.TEMP) candidates.push(process.env.TEMP);
+    if (process.env.TMP) candidates.push(process.env.TMP);
 
-    if (process.env.TMP) {
-        directories.add(path.resolve(process.env.TMP));
-    }
-
-    const windowsDirectory =
-        process.env.WINDIR ||
-        process.env.SystemRoot;
-
+    const windowsDirectory = process.env.WINDIR || process.env.SystemRoot;
     if (windowsDirectory) {
-        directories.add(
-            path.resolve(windowsDirectory, 'Temp')
-        );
+        candidates.push(path.join(windowsDirectory, 'Temp'));
     }
 
-    return [...directories];
-}
-
-
-/**
- * Calculate the size of a file.
- */
-function getFileSize(filePath) {
-    try {
-        const stats = fs.statSync(filePath);
-
-        if (stats.isFile()) {
-            return stats.size;
+    const uniqueByLower = new Map();
+    for (const candidate of candidates) {
+        const resolved = path.win32.resolve(candidate);
+        const key = resolved.toLowerCase();
+        if (!uniqueByLower.has(key)) {
+            uniqueByLower.set(key, resolved);
         }
-    } catch {
-        // File may have disappeared or be locked.
     }
 
-    return 0;
+    return [...uniqueByLower.values()];
 }
 
+function isPermissionError(error) {
+    return Boolean(error && (error.code === 'EACCES' || error.code === 'EPERM'));
+}
 
-/**
- * Recursively clean a predefined temporary directory.
- *
- * Files that are currently locked/in use are skipped.
- */
-function cleanDirectory(directory, result) {
-    if (!fs.existsSync(directory)) {
-        return;
-    }
-
+async function cleanDirectory(directory, result, isRoot = true) {
     let entries;
-
     try {
-        entries = fs.readdirSync(directory, {
-            withFileTypes: true
-        });
-    } catch {
+        entries = await fsp.readdir(directory, { withFileTypes: true });
+    } catch (error) {
+        if (error && error.code === 'ENOENT') {
+            return;
+        }
+        if (isPermissionError(error)) {
+            result.permissionDenied++;
+        }
         result.skipped++;
         return;
     }
 
     for (const entry of entries) {
-        const target = path.join(
-            directory,
-            entry.name
-        );
+        const target = path.join(directory, entry.name);
 
         try {
-            if (entry.isDirectory()) {
-                cleanDirectory(target, result);
-
-                /*
-                 * Remove the directory only if it is now empty.
-                 * Non-empty directories are normally caused by
-                 * locked/in-use files.
-                 */
-                try {
-                    fs.rmdirSync(target);
-                } catch {
-                    // Ignore non-empty or locked directories.
-                }
-
+            // Never traverse or delete symlinks / junctions inside temp folders.
+            if (entry.isSymbolicLink()) {
+                result.skipped++;
                 continue;
             }
 
-            if (entry.isFile()) {
-                const size = getFileSize(target);
+            const stats = await fsp.lstat(target);
+            if (stats.isSymbolicLink()) {
+                result.skipped++;
+                continue;
+            }
+
+            if (stats.isDirectory()) {
+                await cleanDirectory(target, result, false);
 
                 try {
-                    fs.unlinkSync(target);
+                    await fsp.rmdir(target);
+                    result.directoriesRemoved++;
+                } catch (dirError) {
+                    if (isPermissionError(dirError)) {
+                        result.permissionDenied++;
+                    }
+                    // Non-empty / locked directories are expected in active temp folders.
+                }
+                continue;
+            }
 
+            if (stats.isFile()) {
+                try {
+                    await fsp.unlink(target);
                     result.filesRemoved++;
-                    result.bytesFreed += size;
-                } catch {
+                    result.bytesFreed += stats.size;
+                } catch (unlinkError) {
+                    if (isPermissionError(unlinkError)) {
+                        result.permissionDenied++;
+                    }
                     result.skipped++;
                 }
             }
-        } catch {
+        } catch (entryError) {
+            if (isPermissionError(entryError)) {
+                result.permissionDenied++;
+            }
             result.skipped++;
         }
     }
+
+    if (isRoot) {
+        result.directoriesChecked++;
+    }
 }
 
+async function cleanupTempFiles() {
+    if (process.platform !== 'win32') {
+        const error = new HttpError(
+            501,
+            'Temporary file cleanup is supported on Windows only.'
+        );
+        addCommandHistory('system', 'cleanup-temp', 'failed', error.message);
+        throw error;
+    }
 
-/**
- * Clean Windows temporary files.
- *
- * This function only touches:
- *   %TEMP%
- *   %TMP%
- *   %WINDIR%\Temp
- *
- * No arbitrary path can be supplied by the client.
- */
-function cleanupTempFiles() {
-    return new Promise((resolve, reject) => {
-        if (process.platform !== 'win32') {
-            const error = new Error(
-                'Temporary file cleanup is supported on Windows only.'
-            );
+    try {
+        const directories = getTempDirectories();
+        const existingDirectories = [];
 
-            addCommandHistory(
-                'system',
-                'cleanup-temp',
-                'failed',
-                error.message
-            );
-
-            return reject(error);
-        }
-
-        try {
-            const directories = getTempDirectories();
-
-            const result = {
-                filesRemoved: 0,
-                bytesFreed: 0,
-                skipped: 0,
-                directoriesChecked: directories.length
-            };
-
-            for (const directory of directories) {
-                console.log(
-                    `Cleaning temporary directory: ${directory}`
-                );
-
-                cleanDirectory(
-                    directory,
-                    result
-                );
+        for (const directory of directories) {
+            try {
+                const stat = await fsp.stat(directory);
+                if (stat.isDirectory()) {
+                    existingDirectories.push(directory);
+                }
+            } catch {
+                // Skip non-existent or inaccessible root directory.
             }
-
-            const spaceFreedMB =
-                Math.round(
-                    (result.bytesFreed / 1024 / 1024) * 100
-                ) / 100;
-
-            const message =
-                `Removed ${result.filesRemoved} files, ` +
-                `freed ${spaceFreedMB} MB, ` +
-                `skipped ${result.skipped} items.`;
-
-            addCommandHistory(
-                'system',
-                'cleanup-temp',
-                'success',
-                message
-            );
-
-            console.log(
-                `Temporary file cleanup completed: ${message}`
-            );
-
-            resolve({
-                success: true,
-                command: 'cleanup-temp',
-                message,
-                filesRemoved: result.filesRemoved,
-                bytesFreed: result.bytesFreed,
-                spaceFreedMB,
-                skipped: result.skipped,
-                directoriesChecked: result.directoriesChecked
-            });
-        } catch (error) {
-            addCommandHistory(
-                'system',
-                'cleanup-temp',
-                'failed',
-                error.message || 'Temporary file cleanup failed'
-            );
-
-            reject(error);
         }
-    });
-}
 
+        const result = {
+            filesRemoved: 0,
+            directoriesRemoved: 0,
+            bytesFreed: 0,
+            skipped: 0,
+            permissionDenied: 0,
+            directoriesChecked: 0
+        };
+
+        for (const directory of existingDirectories) {
+            console.log(`Cleaning temporary directory: ${directory}`);
+            await cleanDirectory(directory, result, true);
+        }
+
+        const spaceFreedMB =
+            Math.round((result.bytesFreed / 1024 / 1024) * 100) / 100;
+
+        const message =
+            `Removed ${result.filesRemoved} files, ` +
+            `freed ${spaceFreedMB} MB, ` +
+            `skipped ${result.skipped} items` +
+            (result.permissionDenied > 0
+                ? ` (${result.permissionDenied} permission-protected).`
+                : '.');
+
+        addCommandHistory('system', 'cleanup-temp', 'success', message);
+        console.log(`Temporary file cleanup completed: ${message}`);
+
+        return {
+            success: true,
+            command: 'cleanup-temp',
+            message,
+            filesRemoved: result.filesRemoved,
+            directoriesRemoved: result.directoriesRemoved,
+            bytesFreed: result.bytesFreed,
+            spaceFreedMB,
+            skipped: result.skipped,
+            permissionDenied: result.permissionDenied,
+            directoriesChecked: result.directoriesChecked
+        };
+    } catch (error) {
+        addCommandHistory(
+            'system',
+            'cleanup-temp',
+            'failed',
+            error.message || 'Temporary file cleanup failed'
+        );
+        throw error;
+    }
+}
 
 module.exports = {
+    SYSTEM_COMMANDS,
     executeSystemCommand,
     cleanupTempFiles
 };

@@ -1,4 +1,6 @@
 const {
+    cleanPath,
+    getAllowedRoots,
     listDrives,
     listDirectory,
     openFile,
@@ -9,17 +11,20 @@ const {
 } = require('../services/file.service');
 
 const {
+    assertOperationConfirmed
+} = require('../services/confirmation.service');
+
+const {
     addCommandHistory
 } = require('../services/database.service');
 
-function record(req, command, status, message) {
-    addCommandHistory({
-        deviceId: req.device?.deviceId,
-        commandType: 'file',
-        command,
-        status,
-        message
-    });
+const {
+    getObjectBody,
+    sendError
+} = require('../utils/http.util');
+
+function record(command, status, message) {
+    addCommandHistory('file', command, status, message);
 }
 
 async function getDrives(req, res) {
@@ -31,57 +36,31 @@ async function getDrives(req, res) {
             data: { drives }
         });
     } catch (error) {
-        record(
-            req,
-            'drives',
-            'failed',
-            error.message
-        );
-
-        return res.status(500).json({
-            success: false,
-            message: 'Unable to list drives'
-        });
+        record('drives', 'failed', error.message);
+        return sendError(res, error, 'Unable to list drives', 500);
     }
 }
 
 async function getDirectory(req, res) {
     try {
-        const result =
-            await listDirectory(req.query.path);
+        const result = await listDirectory(req.query?.path);
 
         return res.json({
             success: true,
             data: result
         });
     } catch (error) {
-        record(
-            req,
-            `list:${req.query?.path || ''}`,
-            'failed',
-            error.message
-        );
-
-        return res.status(400).json({
-            success: false,
-            message:
-                error.message ||
-                'Unable to list directory'
-        });
+        record(`list:${req.query?.path || ''}`, 'failed', error.message);
+        return sendError(res, error, 'Unable to list directory', 400);
     }
 }
 
 async function open(req, res) {
+    const body = getObjectBody(req);
     try {
-        const result =
-            await openFile(req.body?.path);
+        const result = await openFile(body.path);
 
-        record(
-            req,
-            `open:${result.path}`,
-            'success',
-            result.message
-        );
+        record(`open:${result.path}`, 'success', result.message);
 
         return res.json({
             success: true,
@@ -89,33 +68,20 @@ async function open(req, res) {
             data: result
         });
     } catch (error) {
-        record(
-            req,
-            `open:${req.body?.path || ''}`,
-            'failed',
-            error.message
-        );
-
-        return res.status(400).json({
-            success: false,
-            message:
-                error.message ||
-                'Unable to open file'
-        });
+        record(`open:${body.path || ''}`, 'failed', error.message);
+        return sendError(res, error, 'Unable to open file', 400);
     }
 }
 
 async function close(req, res) {
+    const body = getObjectBody(req);
     try {
-        const result =
-            await closeFile(req.body?.path);
+        if (req.device && typeof body.path === 'string' && body.path.trim()) {
+            assertOperationConfirmed(req, 'files.close', { path: cleanPath(body.path) });
+        }
+        const result = await closeFile(body.path);
 
-        record(
-            req,
-            `close:${result.path}`,
-            'success',
-            result.message
-        );
+        record(`close:${result.path}`, 'success', result.message);
 
         return res.json({
             success: true,
@@ -123,36 +89,17 @@ async function close(req, res) {
             data: result
         });
     } catch (error) {
-        record(
-            req,
-            `close:${req.body?.path || ''}`,
-            'failed',
-            error.message
-        );
-
-        return res.status(400).json({
-            success: false,
-            message:
-                error.message ||
-                'Unable to close file'
-        });
+        record(`close:${body.path || ''}`, 'failed', error.message);
+        return sendError(res, error, 'Unable to close file', 400);
     }
 }
 
 async function createFolder(req, res) {
+    const body = getObjectBody(req);
     try {
-        const result =
-            await createFolderOperation(
-                req.body?.path,
-                req.body?.name
-            );
+        const result = await createFolderOperation(body.path, body.name);
 
-        record(
-            req,
-            `mkdir:${result.path}`,
-            'success',
-            result.message
-        );
+        record(`mkdir:${result.path}`, 'success', result.message);
 
         return res.status(201).json({
             success: true,
@@ -160,36 +107,17 @@ async function createFolder(req, res) {
             data: result
         });
     } catch (error) {
-        record(
-            req,
-            `mkdir:${req.body?.path || ''}`,
-            'failed',
-            error.message
-        );
-
-        return res.status(400).json({
-            success: false,
-            message:
-                error.message ||
-                'Unable to create folder'
-        });
+        record(`mkdir:${body.path || ''}`, 'failed', error.message);
+        return sendError(res, error, 'Unable to create folder', 400);
     }
 }
 
 async function rename(req, res) {
+    const body = getObjectBody(req);
     try {
-        const result =
-            await renameItem(
-                req.body?.path,
-                req.body?.newName
-            );
+        const result = await renameItem(body.path, body.newName);
 
-        record(
-            req,
-            `rename:${result.oldPath}`,
-            'success',
-            result.message
-        );
+        record(`rename:${result.oldPath}`, 'success', result.message);
 
         return res.json({
             success: true,
@@ -197,36 +125,25 @@ async function rename(req, res) {
             data: result
         });
     } catch (error) {
-        record(
-            req,
-            `rename:${req.body?.path || ''}`,
-            'failed',
-            error.message
-        );
-
-        return res.status(400).json({
-            success: false,
-            message:
-                error.message ||
-                'Unable to rename item'
-        });
+        record(`rename:${body.path || ''}`, 'failed', error.message);
+        return sendError(res, error, 'Unable to rename item', 400);
     }
 }
 
 async function remove(req, res) {
-    try {
-        const result =
-            await deleteItem(
-                req.body?.path ||
-                req.query?.path
-            );
+    const body = getObjectBody(req);
+    const targetPath = body.path !== undefined ? body.path : req.query?.path;
 
-        record(
-            req,
-            `delete:${result.path}`,
-            'success',
-            result.message
-        );
+    try {
+        const result = await deleteItem(targetPath, {
+            beforeDelete: (verifiedPath) => {
+                if (req.device) {
+                    assertOperationConfirmed(req, 'files.delete', { path: verifiedPath });
+                }
+            }
+        });
+
+        record(`delete:${result.path}`, 'success', result.message);
 
         return res.json({
             success: true,
@@ -234,23 +151,25 @@ async function remove(req, res) {
             data: result
         });
     } catch (error) {
-        record(
-            req,
-            `delete:${req.body?.path || req.query?.path || ''}`,
-            'failed',
-            error.message
-        );
+        record(`delete:${targetPath || ''}`, 'failed', error.message);
+        return sendError(res, error, 'Unable to delete item', 400);
+    }
+}
 
-        return res.status(400).json({
-            success: false,
-            message:
-                error.message ||
-                'Unable to delete item'
+function getRoots(req, res) {
+    try {
+        const roots = getAllowedRoots();
+        return res.json({
+            success: true,
+            data: { roots }
         });
+    } catch (error) {
+        return sendError(res, error, 'Unable to list allowed directories', 500);
     }
 }
 
 module.exports = {
+    getRoots,
     getDrives,
     getDirectory,
     open,
