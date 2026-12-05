@@ -86,32 +86,39 @@ function isPrivateLanIp(rawIp) {
  * Returns the first usable private LAN IPv4 address.
  * Falls back to any non-internal IPv4 address, then 127.0.0.1.
  */
-function getLocalIPAddress() {
-    const interfaces = os.networkInterfaces();
-    const candidates = [];
+// Virtual adapters (WSL/Docker/Hyper-V, VPNs, VMs) are not reachable from a phone on the Wi-Fi.
+const VIRTUAL_ADAPTER = /(vethernet|wsl|hyper-v|docker|virtualbox|vmware|vbox|loopback|bluetooth|tailscale|zerotier|hamachi|tap-|tun|wireguard|npcap)/i;
+const PHYSICAL_ADAPTER = /(wi-?fi|wlan|wireless|ethernet|^en|^eth)/i;
 
+/**
+ * Picks the address of this laptop that phones on the same LAN can reach.
+ * ADC_ADVERTISE_IP overrides the choice (for unusual network setups).
+ */
+function getLocalIPAddress(interfaces = os.networkInterfaces(), override = process.env.ADC_ADVERTISE_IP) {
+    const forced = normalizeIp(override || '');
+    if (forced && net.isIPv4(forced)) {
+        return forced;
+    }
+
+    const candidates = [];
     for (const interfaceName of Object.keys(interfaces)) {
         const addresses = interfaces[interfaceName];
         if (!addresses) continue;
 
         for (const address of addresses) {
-            if (address.family !== 'IPv4' || address.internal) {
-                continue;
-            }
-            candidates.push(address.address);
+            if (address.family !== 'IPv4' && address.family !== 4) continue;
+            if (address.internal) continue;
+            const ip = address.address;
+            let rank = 1;
+            if (!isPrivateLanIp(ip) || ip.startsWith('169.254.')) rank = 3;
+            else if (VIRTUAL_ADAPTER.test(interfaceName)) rank = 2;
+            else if (PHYSICAL_ADAPTER.test(interfaceName)) rank = 0;
+            candidates.push({ ip, rank });
         }
     }
 
-    const privateCandidate = candidates.find(ip => isPrivateLanIp(ip) && !ip.startsWith('169.254.'));
-    if (privateCandidate) {
-        return privateCandidate;
-    }
-
-    if (candidates.length > 0) {
-        return candidates[0];
-    }
-
-    return '127.0.0.1';
+    candidates.sort((a, b) => a.rank - b.rank);
+    return candidates.length > 0 ? candidates[0].ip : '127.0.0.1';
 }
 
 module.exports = {

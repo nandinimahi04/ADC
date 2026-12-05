@@ -72,6 +72,11 @@ async function controlSystem(req, res) {
 
 async function cleanupTemp(req, res) {
     try {
+        // Phones must confirm (server-issued token); the local Desktop UI session is already explicit.
+        if (req.device) {
+            assertOperationConfirmed(req, 'system.cleanup_temp', {});
+        }
+
         const result = await cleanupTempFiles();
 
         return res.status(200).json({
@@ -80,7 +85,8 @@ async function cleanupTemp(req, res) {
         });
     } catch (error) {
         console.error('Temporary file cleanup error:', error);
-        return sendError(res, error, 'Failed to clean temporary files', 500);
+        const defaultStatus = error instanceof HttpError ? error.statusCode : 500;
+        return sendError(res, error, 'Failed to clean temporary files', defaultStatus);
     }
 }
 

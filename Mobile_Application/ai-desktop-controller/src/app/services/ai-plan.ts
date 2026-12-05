@@ -12,7 +12,12 @@
  * ---------------------------------------------------------------
  */
 
-import { APP_LABELS, AppName, Intent, MouseButton, POWER_LABELS, PowerCommand, ScrollDirection } from './chat-rules';
+import { APP_LABELS, AppName, BrowserAction, Intent, MouseButton, POWER_LABELS, PowerCommand, ScrollDirection } from './chat-rules';
+import { COMMAND_REGISTRY, intentTypeForAiTool } from './chat/command-registry';
+
+const BROWSER_ACTIONS: readonly BrowserAction[] = [
+  'new_tab', 'close_tab', 'next_tab', 'previous_tab', 'go_to_tab', 'last_tab', 'refresh', 'back', 'forward'
+];
 
 export interface AiPlanStep {
   tool: string;
@@ -40,10 +45,6 @@ const WINDOWS_PATH = /^[A-Za-z]:\\[^\u0000-\u001f<>"|?*]*$/;
 const FILE_NAME = /^[^\u0000-\u001f\\/:*?"<>|]{1,255}$/;
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 
-/** Intents that only read information; everything else needs a "yes". */
-const READ_ONLY = new Set<Intent['type']>([
-  'battery', 'cpu', 'temperature', 'memory', 'system_info', 'connection', 'list_drives', 'list_dir', 'show_logs'
-]);
 
 class PlanRejected extends Error {}
 
@@ -99,7 +100,7 @@ function keyName(value: unknown): string {
   return value;
 }
 
-function stepToIntent(step: unknown): Intent {
+function parseStep(step: unknown): Intent {
   if (!isPlainObject(step) || typeof step['tool'] !== 'string') {
     throw new PlanRejected('malformed step');
   }
@@ -127,6 +128,9 @@ function stepToIntent(step: unknown): Intent {
     case 'system_info':
     case 'connection':
     case 'list_drives':
+    case 'allowed_roots':
+    case 'device_info':
+    case 'list_apps':
       onlyKeys(args, []);
       return { type: tool } as Intent;
 
@@ -196,6 +200,34 @@ function stepToIntent(step: unknown): Intent {
       onlyKeys(args, ['limit']);
       return { type: 'show_logs', limit: optionalInt(args['limit'], 1, 100) };
 
+    case 'switch_app':
+      onlyKeys(args, ['app']);
+      // Known apps only: the AI never names an arbitrary program.
+      return { type: 'switch_app', app: oneOf(args['app'], APPS) };
+
+    case 'search_files': {
+      onlyKeys(args, ['query', 'path']);
+      const query = fileName(args['query']);
+      if (query.length > 100) {
+        throw new PlanRejected('search text too long');
+      }
+      return args['path'] === undefined
+        ? { type: 'search_files', query }
+        : { type: 'search_files', query, path: windowsPath(args['path']) };
+    }
+
+    case 'browser': {
+      onlyKeys(args, ['action', 'tab']);
+      const action = oneOf(args['action'], BROWSER_ACTIONS);
+      if (action === 'go_to_tab') {
+        return { type: 'browser', action, tab: int(args['tab'], 1, 8) };
+      }
+      if (args['tab'] !== undefined) {
+        throw new PlanRejected('tab is only for go_to_tab');
+      }
+      return { type: 'browser', action };
+    }
+
     default:
       throw new PlanRejected(`tool "${tool.slice(0, 40)}" is not allowed`);
   }
@@ -205,6 +237,16 @@ function stepToIntent(step: unknown): Intent {
  * Converts plan steps to intents. Returns null if any step is not allowed
  * (the whole plan is discarded, never partially run).
  */
+/** A step is accepted only if the command registry lets the AI propose that command. */
+function stepToIntent(step: unknown): Intent {
+  const intent = parseStep(step);
+  const tool = (step as { tool: string }).tool;
+  if (intentTypeForAiTool(tool) !== intent.type) {
+    throw new PlanRejected(`tool "${tool.slice(0, 40)}" is not in the command registry`);
+  }
+  return intent;
+}
+
 export function planToIntents(steps: unknown): Intent[] | null {
   if (!Array.isArray(steps) || steps.length > MAX_STEPS) {
     return null;
@@ -218,7 +260,7 @@ export function planToIntents(steps: unknown): Intent[] | null {
 
 /** True if any intent changes something on the PC. */
 export function planNeedsConfirmation(intents: Intent[]): boolean {
-  return intents.some(intent => !READ_ONLY.has(intent.type));
+  return intents.some(intent => !COMMAND_REGISTRY[intent.type].readOnly);
 }
 
 function quote(text: string, max = 60): string {
@@ -253,6 +295,20 @@ export function describeIntent(intent: Intent): string {
     case 'rename_item': return `Rename ${quote(intent.path)} to ${quote(intent.newName)}`;
     case 'delete_item': return `Delete ${quote(intent.path)}`;
     case 'show_logs': return 'Show recent history';
+    case 'allowed_roots': return 'Show the folders I can access';
+    case 'device_info': return 'Show which PC this phone is connected to';
+    case 'show_settings': return 'Show the Desktop Agent settings';
+    case 'browser': return intent.action === 'go_to_tab' ? `Switch to browser tab ${intent.tab}` : `Browser: ${intent.action.replace(/_/g, ' ')}`;
+    case 'close_file': return `Close ${quote(intent.path)}`;
+    case 'list_apps': return 'List the open applications';
+    case 'switch_app': return `Switch to ${(APP_LABELS as Record<string, string>)[intent.app] ?? quote(intent.app)}`;
+    case 'search_files': return `Find files named ${quote(intent.query)}${intent.path ? ` in ${quote(intent.path)}` : ''}`;
+    case 'copy_item': return `Copy ${quote(intent.path)} to ${quote(intent.destination)}`;
+    case 'move_item': return `Move ${quote(intent.path)} to ${quote(intent.destination)}`;
+    case 'open_website': return `Open the website ${quote(intent.url)}`;
+    case 'web_search': return `Search the web for ${quote(intent.query)}`;
+    case 'clipboard_read': return 'Show the PC clipboard text';
+    case 'clipboard_clear': return 'Clear the PC clipboard';
     default: return intent.type;
   }
 }

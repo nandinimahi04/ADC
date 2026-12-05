@@ -1,7 +1,9 @@
 const express = require('express');
 
 const {
-    executeApplication
+    executeApplication,
+    listRunning,
+    switchApplication
 } = require('../controllers/application.controller');
 
 const {
@@ -19,6 +21,15 @@ router.post(
     authenticateRequest,
     sensitiveActionLimiter,
     executeApplication
+);
+
+router.get('/running', authenticateRequest, listRunning);
+
+router.post(
+    '/switch',
+    authenticateRequest,
+    sensitiveActionLimiter,
+    switchApplication
 );
 
 module.exports = router;

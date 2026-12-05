@@ -7,7 +7,10 @@ const {
     closeFile,
     createFolder: createFolderOperation,
     renameItem,
-    deleteItem
+    deleteItem,
+    searchFiles,
+    copyItem,
+    moveItem
 } = require('../services/file.service');
 
 const {
@@ -156,6 +159,61 @@ async function remove(req, res) {
     }
 }
 
+async function search(req, res) {
+    try {
+        const result = await searchFiles(req.query?.path, req.query?.query);
+        return res.json({
+            success: true,
+            data: result
+        });
+    } catch (error) {
+        // The search text itself is not recorded.
+        record('search', 'failed', error.message);
+        return sendError(res, error, 'Unable to search files', 400);
+    }
+}
+
+async function copy(req, res) {
+    const body = getObjectBody(req);
+    try {
+        const result = await copyItem(body.path, body.destination);
+        record(`copy:${result.sourcePath}`, 'success', result.message);
+        return res.status(201).json({
+            success: true,
+            message: result.message,
+            data: result
+        });
+    } catch (error) {
+        record(`copy:${body.path || ''}`, 'failed', error.message);
+        return sendError(res, error, 'Unable to copy file', 400);
+    }
+}
+
+async function move(req, res) {
+    const body = getObjectBody(req);
+    try {
+        const result = await moveItem(body.path, body.destination, {
+            beforeMove: (verifiedPath, verifiedFolder) => {
+                if (req.device) {
+                    assertOperationConfirmed(req, 'files.move', {
+                        path: verifiedPath,
+                        destination: verifiedFolder
+                    });
+                }
+            }
+        });
+        record(`move:${result.oldPath}`, 'success', result.message);
+        return res.json({
+            success: true,
+            message: result.message,
+            data: result
+        });
+    } catch (error) {
+        record(`move:${body.path || ''}`, 'failed', error.message);
+        return sendError(res, error, 'Unable to move item', 400);
+    }
+}
+
 function getRoots(req, res) {
     try {
         const roots = getAllowedRoots();
@@ -176,5 +234,8 @@ module.exports = {
     close,
     createFolder,
     rename,
-    remove
+    remove,
+    search,
+    copy,
+    move
 };

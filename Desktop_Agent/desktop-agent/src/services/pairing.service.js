@@ -68,12 +68,23 @@ function rememberUsedToken(token) {
     }
 }
 
+/**
+ * The 6-digit PIN is off by default: scanning the QR code is enough to pair.
+ * The QR code still carries a single-use 24-byte token that expires after 5 minutes,
+ * and failed attempts still count towards the lockout.
+ * Set ADC_PAIRING_REQUIRE_PIN=true to also require the PIN shown on the desktop.
+ */
+function isPairingPinRequired() {
+    return process.env.ADC_PAIRING_REQUIRE_PIN === 'true';
+}
+
 async function generatePairingData() {
+    const pinRequired = isPairingPinRequired();
     const identity = getDeviceIdentity();
     const ipAddress = getLocalIPAddress();
     const tlsConfig = resolveTlsConfiguration();
     const pairingToken = crypto.randomBytes(24).toString('hex');
-    const pairingPin = String(crypto.randomInt(100000, 1000000));
+    const pairingPin = pinRequired ? String(crypto.randomInt(100000, 1000000)) : '';
     const timestamp = new Date().toISOString();
     const expiresAt = new Date(Date.now() + PAIRING_TOKEN_TTL).toISOString();
 
@@ -86,6 +97,7 @@ async function generatePairingData() {
         protocol: tlsConfig.protocol,
         certFingerprint: tlsConfig.fingerprint || null,
         pairingToken,
+        ...(pinRequired ? { pinRequired: true } : {}),
         timestamp,
         expiresAt
     };
@@ -110,7 +122,7 @@ async function generatePairingData() {
 
     return {
         pairingData,
-        pairingPin,
+        ...(pinRequired ? { pairingPin } : {}),
         qrImage
     };
 }
@@ -145,7 +157,7 @@ function verifyPairing(request, rawClientIp = 'local') {
     const rawPairingToken = request.pairingToken;
     const rawPairingPin = request.pairingPin;
     const rawDeviceName = request.deviceName;
-    const requirePin = process.env.ADC_PAIRING_REQUIRE_PIN !== 'false';
+    const requirePin = isPairingPinRequired();
 
     if (typeof rawDeviceId !== 'string' || typeof rawPairingToken !== 'string') {
         return {

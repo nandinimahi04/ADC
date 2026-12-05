@@ -7,10 +7,39 @@
  * ---------------------------------------------------------------
  */
 
+import { parseDomainRules } from './chat/rules';
+
 export type AppName = 'chrome' | 'edge' | 'firefox' | 'notepad' | 'vscode' | 'calculator';
 export type PowerCommand = 'shutdown' | 'restart' | 'lock' | 'sleep';
 export type MouseButton = 'left' | 'right' | 'middle';
 export type ScrollDirection = 'up' | 'down' | 'left' | 'right';
+
+/** Browser controls, sent as fixed keyboard shortcuts to the window in front. */
+export type BrowserAction =
+  | 'new_tab' | 'close_tab' | 'next_tab' | 'previous_tab' | 'go_to_tab' | 'last_tab'
+  | 'refresh' | 'back' | 'forward';
+
+export type WebBrowser = 'chrome' | 'edge' | 'firefox';
+export type SearchEngine = 'google' | 'bing' | 'duckduckgo';
+
+/** What a follow-up ("close it", "open the second one") wants to do. */
+export type RefAction = 'open' | 'close' | 'delete' | 'rename' | 'list' | 'create_folder' | 'copy' | 'move' | 'search';
+
+/** Where a copy or move goes: a full path, or a well-known allowed folder by name. */
+export type RefDestination =
+  | { kind: 'path'; path: string }
+  | { kind: 'root'; name: string };
+
+/** What a follow-up refers to. Resolved by ContextResolver; never sent to the laptop as-is. */
+export type RefTarget =
+  | { kind: 'it' }
+  | { kind: 'folder' }
+  | { kind: 'file' }
+  | { kind: 'parent' }
+  | { kind: 'index'; index: number }
+  | { kind: 'name'; name: string }
+  | { kind: 'root'; name: string }
+  | { kind: 'path'; path: string };
 
 export type Intent =
   | { type: 'open_app'; app: AppName }
@@ -48,6 +77,30 @@ export type Intent =
   | { type: 'delete_item'; path: string }
   | { type: 'show_logs'; limit?: number }
   | { type: 'clear_logs' }
+  | { type: 'browser'; action: BrowserAction; tab?: number }
+  | { type: 'allowed_roots' }
+  | { type: 'device_info' }
+  | { type: 'show_settings' }
+  | { type: 'open_website'; url: string; browser?: WebBrowser }
+  | { type: 'web_search'; query: string; engine?: SearchEngine; browser?: WebBrowser }
+  | { type: 'list_apps' }
+  | { type: 'switch_app'; app: string }
+  | { type: 'search_files'; query: string; path?: string }
+  | { type: 'copy_item'; path: string; destination: string }
+  | { type: 'move_item'; path: string; destination: string }
+  | { type: 'clipboard_read' }
+  | { type: 'clipboard_clear' }
+  | {
+      type: 'ref';
+      action: RefAction;
+      target: RefTarget;
+      newName?: string;
+      name?: string;
+      /** Search text, for action "search". */
+      query?: string;
+      /** Where to copy or move to, for actions "copy" and "move". */
+      destination?: RefDestination;
+    }
   | { type: 'disconnect' }
   | { type: 'help' }
   | { type: 'greeting' }
@@ -76,6 +129,14 @@ export const POWER_LABELS: Record<PowerCommand, { ask: string; done: string }> =
 export const HELP_TEXT =
   `Here's everything I can do on your PC:\n` +
   `• Apps (open & close) – "open Chrome", "open Edge", "open Firefox", "close Notepad", "open VS Code", "open Calculator"\n` +
+  `• Browser – "new tab", "close tab", "next tab", "previous tab", "go to tab 3", "refresh", "go back", "go forward"\n` +
+  `• Folders – "list downloads", "open the second one", "open that folder", "go up", "which folders can you access"\n` +
+  `• Follow-ups – "close it", "rename it to notes.txt", "delete number 2" (deleting always asks first)\n` +
+  `• Websites – "open youtube.com", "go to github.com in edge", "search the web for cheap flights", "google weather today", "search youtube for lofi music"\n` +
+  `• Open apps – "what apps are open", "switch to chrome", "bring VS Code to the front"\n` +
+  `• Find & copy files – "find report.pdf", "find budget in downloads", "copy it to Documents", "move number 2 to Desktop" (moving always asks first)\n` +
+  `• Clipboard – "show the clipboard", "clear the clipboard" (both ask first; clipboard text is never saved in the chat)\n` +
+  `• Laptop – "which laptop am I connected to", "show agent settings"\n` +
   `• Power – "lock pc", "sleep", "restart", "shutdown" (always asks confirmation)\n` +
   `• System & Maintenance – "system info", "cpu", "temperature", "ram", "battery", "clean temp files", "am I connected?"\n` +
   `• Keyboard – "type Hello World", "press enter", "press ctrl+c", "copy", "paste", "save", "screenshot", "volume up", "mute"\n` +
@@ -89,13 +150,22 @@ export const HELP_TEXT =
 // ------------------------------------------------------------------
 
 const APP_ALIASES: Record<AppName, string[]> = {
-  chrome: ['chrome', 'google chrome', 'chrome browser', 'browser', 'web browser', 'internet'],
-  edge: ['edge', 'microsoft edge', 'ms edge', 'msedge'],
-  firefox: ['firefox', 'mozilla firefox', 'mozilla'],
-  notepad: ['notepad', 'note pad', 'text editor'],
-  vscode: ['vscode', 'vs code', 'visual studio code', 'visualstudio code', 'visualstudio', 'code editor', 'code'],
-  calculator: ['calculator', 'windows calculator', 'calc']
+  chrome: ['chrome', 'google chrome', 'chrome browser', 'browser', 'web browser', 'internet', 'google', 'google browser'],
+  edge: ['edge', 'microsoft edge', 'ms edge', 'msedge', 'edge browser', 'microsoft browser'],
+  firefox: ['firefox', 'mozilla firefox', 'mozilla', 'fire fox', 'firefox browser'],
+  notepad: ['notepad', 'note pad', 'text editor', 'plain text editor', 'windows notepad'],
+  vscode: ['vscode', 'vs code', 'visual studio code', 'visualstudio code', 'visualstudio', 'visual studio', 'visual code', 'code editor', 'code'],
+  calculator: ['calculator', 'windows calculator', 'calc', 'calci']
 };
+
+/** The app a whole name refers to ("vs code" -> vscode), or null. Exact aliases only, no guessing. */
+export function appForName(name: string): AppName | null {
+  const value = name.trim().toLowerCase().replace(/\s+/g, ' ');
+  for (const app of Object.keys(APP_ALIASES) as AppName[]) {
+    if (APP_ALIASES[app].includes(value)) return app;
+  }
+  return null;
+}
 
 const FUZZY_APP_WORDS: Array<[string, AppName]> = [
   ['chrome', 'chrome'],
@@ -260,14 +330,21 @@ function findApps(text: string, tokens: string[]): AppName[] {
   const found = new Set<AppName>();
   const padded = ` ${text} `;
 
+  const matched: Array<[AppName, string]> = [];
   (Object.keys(APP_ALIASES) as AppName[]).forEach((app) => {
-    if (APP_ALIASES[app].some((alias) => padded.includes(` ${alias} `))) {
-      found.add(app);
-    }
+    APP_ALIASES[app]
+      .filter((alias) => padded.includes(` ${alias} `))
+      .forEach((alias) => matched.push([app, alias]));
   });
+  // A longer alias wins over a shorter one it contains ("microsoft browser" is Edge, not "browser").
+  matched
+    .filter(([app, alias]) => !matched.some(([other, longer]) =>
+      other !== app && longer.length > alias.length && ` ${longer} `.includes(` ${alias} `)))
+    .forEach(([app]) => found.add(app));
+  const exactMatches = found.size;
 
   tokens.forEach((token) => {
-    if (token.length < 5) return;
+    if (token.length < 5 || exactMatches > 0) return;
     FUZZY_APP_WORDS.forEach(([word, app]) => {
       if (distance(token, word) <= maxTypos(word)) found.add(app);
     });
@@ -592,6 +669,11 @@ function parseKeyboardShortcutOrKey(raw: string): Intent | null {
 // ------------------------------------------------------------------
 
 const COORD_COMMA_PLACEHOLDER = '__ADC_COORD_COMMA__';
+const URL_AMP_PLACEHOLDER = '__ADC_URL_AMP__';
+const URL_SEMI_PLACEHOLDER = '__ADC_URL_SEMI__';
+/** Messages that are one web search from start to end. */
+const WEB_SEARCH_START =
+  /^(?:(?:please|now|ok|okay|hey)\s+)*(?:search\s+(?:the\s+)?(?:web|internet|online|google|bing)\b|search\s+(?:youtube|wikipedia|amazon|github)\s+for\b|google\s+(?!chrome\b)\S|bing\s+\S|look\s+up\s+\S|lookup\s+\S|search\s+for\s+\S)/i;
 
 function splitIntoClauses(message: string): string[] {
   const trimmed = message.trim();
@@ -610,12 +692,30 @@ function splitIntoClauses(message: string): string[] {
     return [...splitIntoClauses(chainTypeMatch[1]), chainTypeMatch[2].trim()];
   }
 
-  // Protect commas inside coordinate pairs like "500, 300" before splitting.
-  const shielded = trimmed.replace(/(-?\d+)\s*,\s*(-?\d+)/g, `$1${COORD_COMMA_PLACEHOLDER}$2`);
+  // A web search keeps its whole text: "search for salt and pepper" is one search.
+  if (WEB_SEARCH_START.test(trimmed)) {
+    return [trimmed];
+  }
+  const chainSearchMatch = trimmed.match(
+    /^([\s\S]+?)\s+(?:and\s+then|then|and)\s+((?:search|google|look\s+up|lookup)\s+[\s\S]+)$/i
+  );
+  if (chainSearchMatch) {
+    return [...splitIntoClauses(chainSearchMatch[1]), chainSearchMatch[2].trim()];
+  }
+
+  // Protect commas inside coordinate pairs like "500, 300" before splitting,
+  // and & ; , inside web addresses ("example.com/?a=1&b=2").
+  const shielded = trimmed
+    .replace(/(-?\d+)\s*,\s*(-?\d+)/g, `$1${COORD_COMMA_PLACEHOLDER}$2`)
+    .replace(/\S*[./]\S*[?&=]\S*/g, url => url.replace(/&/g, URL_AMP_PLACEHOLDER).replace(/;/g, URL_SEMI_PLACEHOLDER));
 
   return shielded
     .split(/\s*(?:,|&|;|\band then\b|\bthen\b|\bafter that\b|\balso\b|\band\b)\s*/i)
-    .map(c => c.replace(new RegExp(COORD_COMMA_PLACEHOLDER, 'g'), ', ').trim())
+    .map(c => c
+      .replace(new RegExp(COORD_COMMA_PLACEHOLDER, 'g'), ', ')
+      .replace(new RegExp(URL_AMP_PLACEHOLDER, 'g'), '&')
+      .replace(new RegExp(URL_SEMI_PLACEHOLDER, 'g'), ';')
+      .trim())
     .filter(Boolean);
 }
 
@@ -636,6 +736,10 @@ function parseClause(rawClause: string): Intent[] {
   // 1. Raw-case / raw-path / raw-coordinate intents first
   const typeIntent = parseTypeCommand(rawClause);
   if (typeIntent) return [typeIntent];
+
+  // Domain modules (browser, laptop queries, follow-ups, file names).
+  const domainIntents = parseDomainRules(rawClause, { appForName });
+  if (domainIntents) return domainIntents;
 
   const fileIntent = parseFileCommand(rawClause);
   if (fileIntent) return [fileIntent];
