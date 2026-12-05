@@ -30,7 +30,8 @@ import {
   globeOutline,
   documentTextOutline,
   codeSlashOutline,
-  keypadOutline
+  keypadOutline,
+  closeCircleOutline
 } from 'ionicons/icons';
 
 import { DesktopAgentService } from '../services/desktop-agent.service';
@@ -80,7 +81,8 @@ export class ControlPage {
       globeOutline,
       documentTextOutline,
       codeSlashOutline,
-      keypadOutline
+      keypadOutline,
+      closeCircleOutline
     });
   }
 
@@ -126,6 +128,41 @@ export class ControlPage {
       this.activeApp = null;
     }
   }
+
+  async closeDesktopApp(
+  application: 'chrome' | 'notepad' | 'vscode',
+  label: string
+): Promise<void> {
+
+  if (this.isExecuting) return;
+
+  const confirmed = confirm(
+    `Do you want to close ${label}? Save any unsaved work first.`
+  );
+
+  if (!confirmed) return;
+
+  this.isExecuting = true;
+  this.activeApp = application;
+
+  try {
+    const response =
+      await this.desktopAgent.closeApplication(application);
+
+    alert(response.message);
+
+  } catch (error) {
+    alert(
+      error instanceof Error
+        ? error.message
+        : `Failed to close ${label}.`
+    );
+
+  } finally {
+    this.isExecuting = false;
+    this.activeApp = null;
+  }
+}
 
   async executeSystemCommand(command: 'shutdown' | 'lock' | 'sleep' | 'restart'): Promise<void> {
     if (this.isExecuting) return;
