@@ -1,5 +1,7 @@
 import { PairingService } from '../services/pairing.service';
 import { PairedDevicesService } from '../services/paired-devices.service';
+import { SecureStorageService } from '../services/secure-storage.service';
+import { environment } from '../../environments/environment';
 import { Component } from '@angular/core';
 import { Router } from '@angular/router';
 
@@ -7,7 +9,8 @@ import { Router } from '@angular/router';
 import {
   IonContent,
   IonButton,
-  IonIcon
+  IonIcon,
+  AlertController
 } from '@ionic/angular/standalone';
 
 import { addIcons } from 'ionicons';
@@ -45,7 +48,9 @@ export class PairDevicePage {
     constructor(
   private router: Router,
   private pairingService: PairingService,
-  private pairedDevices: PairedDevicesService)  {
+  private pairedDevices: PairedDevicesService,
+  private secureStorage: SecureStorageService,
+  private alertController: AlertController)  {
 
     addIcons({
       arrowBackOutline,
@@ -238,6 +243,27 @@ export class PairDevicePage {
     }
 
 
+    const protocol = pairingData.protocol === 'https' ? 'https' : 'http';
+    if (environment.production && protocol !== 'https') {
+      alert('Production builds require an HTTPS QR code with certificate pinning.');
+      return;
+    }
+    if (protocol === 'https' && !pairingData.certFingerprint) {
+      alert('QR code is missing the required HTTPS certificate fingerprint.');
+      return;
+    }
+
+    // ==========================================
+    // PROMPT FOR 6-DIGIT PAIRING PIN SHOWN ON DESKTOP
+    // ==========================================
+
+    const pairingPin = await this.promptForPairingPin(
+      pairingData.deviceName || 'Desktop'
+    );
+    if (!pairingPin) {
+      return;
+    }
+
     // ==========================================
     // VERIFY WITH DESKTOP AGENT
     // ==========================================
@@ -249,7 +275,8 @@ export class PairDevicePage {
 
     const response =
       await this.pairingService.verifyPairing(
-        pairingData
+        pairingData,
+        pairingPin
       );
 
 
@@ -266,9 +293,7 @@ export class PairDevicePage {
       );
 
 
-      // Store pairing information locally
-      // ONLY after successful verification.
-
+      // Store non-secret pairing metadata locally; keep token in Android Keystore.
       localStorage.setItem(
         'paired_device',
         JSON.stringify({
@@ -282,27 +307,28 @@ export class PairDevicePage {
             pairingData.ipAddress,
 
           port:
-            pairingData.port
+            pairingData.port,
+
+          protocol:
+            pairingData.protocol === 'https' ? 'https' : 'http',
+
+          certFingerprint:
+            pairingData.certFingerprint ?? null
         })
       );
 
-
-      // Store authentication returned
-      // by Desktop Agent.
+      localStorage.removeItem('desktop_authentication');
 
       if (
         response.data?.authentication
       ) {
-
-        localStorage.setItem(
-          'desktop_authentication',
-          JSON.stringify(
-            response.data.authentication
-          )
+        await this.secureStorage.setDeviceAuth(
+          pairingData.deviceId,
+          response.data.authentication
         );
-
       }
-            // Add this desktop to the paired-devices list
+
+      // Add this desktop to the paired-devices list
       // (shown in Settings > Paired Devices).
       this.pairedDevices.upsert({
         deviceId:
@@ -318,6 +344,12 @@ export class PairDevicePage {
 
         port:
           pairingData.port,
+
+        protocol:
+          pairingData.protocol === 'https' ? 'https' : 'http',
+
+        certFingerprint:
+          pairingData.certFingerprint ?? null,
 
         pairedAt:
           response.data?.device?.pairedAt ||
@@ -356,5 +388,46 @@ export class PairDevicePage {
   }
 
 }
+
+  private async promptForPairingPin(desktopName: string): Promise<string | null> {
+    return new Promise<string | null>(async (resolve) => {
+      const alert = await this.alertController.create({
+        header: 'Verify Pairing PIN',
+        message: `Enter the 6-digit Pairing PIN displayed on ${desktopName}.`,
+        backdropDismiss: false,
+        inputs: [
+          {
+            name: 'pin',
+            type: 'tel',
+            placeholder: '6-digit PIN',
+            attributes: {
+              maxlength: 6,
+              inputmode: 'numeric'
+            }
+          }
+        ],
+        buttons: [
+          {
+            text: 'Cancel',
+            role: 'cancel',
+            handler: () => resolve(null)
+          },
+          {
+            text: 'Pair',
+            handler: (data: { pin?: string }) => {
+              const pin = (data?.pin || '').trim();
+              if (!/^\d{6}$/.test(pin)) {
+                return false;
+              }
+              resolve(pin);
+              return true;
+            }
+          }
+        ]
+      });
+
+      await alert.present();
+    });
+  }
 
 }

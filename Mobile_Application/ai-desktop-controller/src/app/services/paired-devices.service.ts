@@ -1,16 +1,20 @@
 import { Injectable } from '@angular/core';
+import { SecureStorageService, StoredDesktopAuth } from './secure-storage.service';
+import {
+  CertificateVerificationError,
+  PinnedTransportService,
+  TransportResponse
+} from './pinned-transport.service';
 
-export interface DesktopAuth {
-  accessToken: string;
-  tokenType: string;
-  expiresAt: string;
-}
+export type DesktopAuth = StoredDesktopAuth;
 
 export interface PairedDesktop {
   deviceId: string;
   deviceName: string;
   ipAddress: string;
   port: number;
+  protocol?: 'http' | 'https';
+  certFingerprint?: string | null;
   pairedAt: string;
   authentication?: DesktopAuth;
 }
@@ -35,14 +39,20 @@ const ACTIVE_AUTH_KEY = 'desktop_authentication';
 
 /**
  * Keeps a list of every desktop this phone has been paired with.
- *
- * The rest of the app still works with ONE "active" desktop,
- * stored under 'paired_device' / 'desktop_authentication'.
+ * Non-secret device metadata lives in localStorage; per-laptop Bearer tokens
+ * are stored exclusively in SecureStorageService (Android Keystore on native).
  */
 @Injectable({
   providedIn: 'root'
 })
 export class PairedDevicesService {
+
+  constructor(
+    private secureStorage: SecureStorageService,
+    private transport: PinnedTransportService
+  ) {
+    void this.secureStorage.migrateLegacyLocalStorageTokens();
+  }
 
   // ============================================================
   // REGISTRY
@@ -59,8 +69,7 @@ export class PairedDevicesService {
 
       devices.push({
         ...legacy,
-        pairedAt: new Date().toISOString(),
-        authentication: this.readActiveAuth()
+        pairedAt: new Date().toISOString()
       });
 
       this.write(devices);
@@ -80,11 +89,25 @@ export class PairedDevicesService {
   /** Add (or update) a desktop after a successful pairing. */
   upsert(device: PairedDesktop): void {
 
+    if (device.authentication?.accessToken) {
+      void this.secureStorage.setDeviceAuth(device.deviceId, device.authentication);
+    }
+
+    const sanitized: PairedDesktop = {
+      deviceId: device.deviceId,
+      deviceName: device.deviceName,
+      ipAddress: device.ipAddress,
+      port: device.port,
+      protocol: device.protocol || 'http',
+      certFingerprint: device.certFingerprint ?? null,
+      pairedAt: device.pairedAt
+    };
+
     const devices = this.read().filter(
       d => d.deviceId !== device.deviceId
     );
 
-    devices.push(device);
+    devices.push(sanitized);
 
     this.write(devices);
   }
@@ -98,6 +121,8 @@ export class PairedDevicesService {
     deviceId: string,
     promoteNext = true
   ): { wasActive: boolean; remaining: number } {
+
+    void this.secureStorage.removeDeviceAuth(deviceId);
 
     const wasActive = this.getActiveId() === deviceId;
 
@@ -147,18 +172,16 @@ export class PairedDevicesService {
         deviceId: device.deviceId,
         deviceName: device.deviceName,
         ipAddress: device.ipAddress,
-        port: device.port
+        port: device.port,
+        protocol: device.protocol || 'http',
+        certFingerprint: device.certFingerprint ?? null
       })
     );
 
-    if (device.authentication) {
-      localStorage.setItem(
-        ACTIVE_AUTH_KEY,
-        JSON.stringify(device.authentication)
-      );
-    } else {
-      localStorage.removeItem(ACTIVE_AUTH_KEY);
+    if (device.authentication?.accessToken) {
+      void this.secureStorage.setDeviceAuth(device.deviceId, device.authentication);
     }
+    localStorage.removeItem(ACTIVE_AUTH_KEY);
   }
 
   // ============================================================
@@ -181,7 +204,9 @@ export class PairedDevicesService {
         return 'unpaired';
       }
 
-      const result = await response.json();
+      const result = await response.json<{
+        data?: { paired?: boolean; status?: string };
+      }>();
 
       const paired =
         result?.data?.paired === true &&
@@ -189,7 +214,10 @@ export class PairedDevicesService {
 
       return paired ? 'online' : 'unpaired';
 
-    } catch {
+    } catch (error) {
+      if (error instanceof CertificateVerificationError) {
+        return 'unpaired';
+      }
       return 'offline';
     }
   }
@@ -235,7 +263,7 @@ export class PairedDevicesService {
     limit = 100
   ): Promise<DesktopHistoryItem[]> {
 
-    let response: Response;
+    let response: TransportResponse;
 
     try {
 
@@ -246,7 +274,10 @@ export class PairedDevicesService {
         8000
       );
 
-    } catch {
+    } catch (error) {
+      if (error instanceof CertificateVerificationError) {
+        throw error;
+      }
       throw new Error(
         'Could not reach this desktop. Make sure it is turned on and on the same network.'
       );
@@ -258,7 +289,11 @@ export class PairedDevicesService {
       );
     }
 
-    const result = await response.json();
+    const result = await response.json<{
+      success?: boolean;
+      message?: string;
+      data?: { logs?: DesktopHistoryItem[] };
+    }>();
 
     if (!response.ok || !result?.success) {
       throw new Error(
@@ -274,30 +309,30 @@ export class PairedDevicesService {
     path: string,
     init: RequestInit,
     timeoutMs: number
-  ): Promise<Response> {
+  ): Promise<TransportResponse> {
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const headers: Record<string, string> = {
+      ...(init.headers as Record<string, string> | undefined)
+    };
 
-    try {
+    const storedAuth = await this.secureStorage.getDeviceAuth(device.deviceId);
+    const token = storedAuth?.accessToken || device.authentication?.accessToken;
 
-      const headers: Record<string, string> = {
-        ...(init.headers as Record<string, string> | undefined)
-      };
-
-      if (device.authentication?.accessToken) {
-        headers['Authorization'] =
-          `Bearer ${device.authentication.accessToken}`;
-      }
-
-      return await fetch(
-        `http://${device.ipAddress}:${device.port}${path}`,
-        { ...init, headers, signal: controller.signal }
-      );
-
-    } finally {
-      clearTimeout(timer);
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
     }
+
+    const protocol = device.protocol === 'https' ? 'https' : 'http';
+
+    return this.transport.request({
+      url: `${protocol}://${device.ipAddress}:${device.port}${path}`,
+      method: init.method || 'GET',
+      headers,
+      body: typeof init.body === 'string' ? init.body : undefined,
+      timeoutMs,
+      protocol,
+      certFingerprint: device.certFingerprint ?? null
+    });
   }
 
   // ============================================================
@@ -316,7 +351,16 @@ export class PairedDevicesService {
   }
 
   private write(devices: PairedDesktop[]): void {
-    localStorage.setItem(REGISTRY_KEY, JSON.stringify(devices));
+    const clean = devices.map(d => ({
+      deviceId: d.deviceId,
+      deviceName: d.deviceName,
+      ipAddress: d.ipAddress,
+      port: d.port,
+      protocol: d.protocol || 'http',
+      certFingerprint: d.certFingerprint ?? null,
+      pairedAt: d.pairedAt
+    }));
+    localStorage.setItem(REGISTRY_KEY, JSON.stringify(clean));
   }
 
   private readActive():
@@ -326,15 +370,6 @@ export class PairedDevicesService {
       return stored ? JSON.parse(stored) : null;
     } catch {
       return null;
-    }
-  }
-
-  private readActiveAuth(): DesktopAuth | undefined {
-    try {
-      const stored = localStorage.getItem(ACTIVE_AUTH_KEY);
-      return stored ? JSON.parse(stored) : undefined;
-    } catch {
-      return undefined;
     }
   }
 }
