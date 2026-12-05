@@ -13,6 +13,25 @@
     <app-topbar />
 
 
+    <!-- Local admin session notice -->
+    @if (adminSession.state() !== 'authenticated') {
+      <div class="session-banner" role="alert">
+        <strong>
+          @switch (adminSession.state()) {
+            @case ('expired') { Your Desktop UI session has expired. }
+            @case ('error') { Sign-in failed: {{ adminSession.message() }} }
+            @default { You are not signed in to the Desktop UI. }
+          }
+        </strong>
+        <span>
+          Devices, Logs, Settings and temp cleanup need a local sign-in.
+          On this laptop, run <code>npm run open-ui</code> in
+          <code>Desktop_Agent/desktop-agent</code> to open a new sign-in link.
+        </span>
+      </div>
+    }
+
+
     <!-- Page content -->
     <main class="page-content">
 

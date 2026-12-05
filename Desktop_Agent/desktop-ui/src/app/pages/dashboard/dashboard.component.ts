@@ -77,6 +77,9 @@ export class DashboardComponent
 
   port = 5000;
 
+  /** Transport reported by the agent ("https" when TLS is configured). */
+  protocol = 'https';
+
   /**
    * Number of currently connected devices.
    */
@@ -354,6 +357,11 @@ export class DashboardComponent
         if (response?.port) {
           this.port =
             response.port;
+        }
+
+        if (response?.transport?.protocol) {
+          this.protocol =
+            response.transport.protocol;
         }
 
         if (response?.startedAt) {

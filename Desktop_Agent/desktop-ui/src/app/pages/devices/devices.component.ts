@@ -142,7 +142,7 @@ export class DevicesComponent
     }
 
     this.agent
-      .disconnectAdminDevice()
+      .disconnectAdminDevice(this.device.deviceId)
       .subscribe({
 
         next: () => {
