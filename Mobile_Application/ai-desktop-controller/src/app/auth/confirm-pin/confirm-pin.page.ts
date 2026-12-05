@@ -1,4 +1,5 @@
 import { SQLiteService } from '../../services/sqlite.service';
+import { PinSetupStateService } from '../../services/pin-setup-state.service';
 import { hashPin } from '../../utils/pin.util';
 import { Component } from '@angular/core';
 import { Router } from '@angular/router';
@@ -40,7 +41,8 @@ export class ConfirmPinPage {
 
   constructor(
   private router: Router,
-  private sqliteService: SQLiteService) {
+  private sqliteService: SQLiteService,
+  private pinSetupState: PinSetupStateService) {
 
     addIcons({
       shieldCheckmarkOutline,
@@ -49,7 +51,7 @@ export class ConfirmPinPage {
       alertCircleOutline
     });
 
-    const pendingPin = localStorage.getItem('pending_pin');
+    const pendingPin = this.pinSetupState.getPendingPin();
 
     if (pendingPin) {
       this.originalPin = pendingPin;
@@ -98,13 +100,14 @@ export class ConfirmPinPage {
 
   try {
 
-    // Hash the PIN before storing it
+    // Hash the PIN with PBKDF2 before storing it
     const pinHash = await hashPin(this.originalPin);
 
     // Save hashed PIN into SQLite
     await this.sqliteService.savePin(pinHash);
 
-    // Remove temporary PIN
+    // Remove temporary in-memory PIN
+    this.pinSetupState.clearPendingPin();
     localStorage.removeItem('pending_pin');
 
     console.log('PIN saved successfully in SQLite.');

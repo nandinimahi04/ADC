@@ -7,6 +7,7 @@ import {
   backspaceOutline,
   arrowForwardOutline
 } from 'ionicons/icons';
+import { PinSetupStateService } from '../../services/pin-setup-state.service';
 
 @Component({
   selector: 'app-create-pin',
@@ -31,7 +32,10 @@ export class CreatePinPage {
 
   dots = [1, 2, 3, 4, 5, 6];
 
-  constructor(private router: Router) {
+  constructor(
+    private router: Router,
+    private pinSetupState: PinSetupStateService
+  ) {
 
     addIcons({
       shieldCheckmarkOutline,
@@ -68,9 +72,9 @@ export class CreatePinPage {
       return;
     }
 
-    // Temporarily store the PIN.
-    // We will replace this with proper secure storage later.
-    localStorage.setItem('pending_pin', this.pin);
+    // Store temporary PIN strictly in memory during confirmation flow.
+    this.pinSetupState.setPendingPin(this.pin);
+    this.pin = '';
 
     // Next step: confirm PIN
     this.router.navigate(['/confirm-pin']);
