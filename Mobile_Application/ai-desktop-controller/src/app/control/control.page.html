@@ -71,39 +71,83 @@
       </ion-button>
 
       <!-- Row 3 -->
-      <ion-button
-        fill="clear"
-        (click)="openChrome()"
-        [disabled]="isExecuting"
-      >
-        <div class="action-content">
-          <ion-icon name="globe-outline"></ion-icon>
-          <span>{{ activeApp === 'chrome' ? 'Working...' : 'Browser' }}</span>
-        </div>
-      </ion-button>
+      <!-- Chrome -->
+<div class="app-action">
+  <ion-button
+    fill="clear"
+    (click)="openChrome()"
+    [disabled]="isExecuting"
+  >
+    <div class="action-content">
+      <ion-icon name="globe-outline"></ion-icon>
+      <span>Open Chrome</span>
+    </div>
+  </ion-button>
 
-      <ion-button
-        fill="clear"
-        (click)="openNotepad()"
-        [disabled]="isExecuting"
-      >
-        <div class="action-content">
-          <ion-icon name="document-text-outline"></ion-icon>
-          <span>{{ activeApp === 'notepad' ? 'Working...' : 'Notepad' }}</span>
-        </div>
-      </ion-button>
+  <ion-button
+    fill="clear"
+    color="danger"
+    (click)="closeDesktopApp('chrome', 'Chrome')"
+    [disabled]="isExecuting"
+  >
+    <div class="action-content">
+      <ion-icon name="close-circle-outline"></ion-icon>
+      <span>Close Chrome</span>
+    </div>
+  </ion-button>
+</div>
 
-      <!-- Row 4 -->
-      <ion-button
-        fill="clear"
-        (click)="openVSCode()"
-        [disabled]="isExecuting"
-      >
-        <div class="action-content">
-          <ion-icon name="code-slash-outline"></ion-icon>
-          <span>{{ activeApp === 'vscode' ? 'Working...' : 'VS Code' }}</span>
-        </div>
-      </ion-button>
+<!-- Notepad -->
+<div class="app-action">
+  <ion-button
+    fill="clear"
+    (click)="openNotepad()"
+    [disabled]="isExecuting"
+  >
+    <div class="action-content">
+      <ion-icon name="document-text-outline"></ion-icon>
+      <span>Open Notepad</span>
+    </div>
+  </ion-button>
+
+  <ion-button
+    fill="clear"
+    color="danger"
+    (click)="closeDesktopApp('notepad', 'Notepad')"
+    [disabled]="isExecuting"
+  >
+    <div class="action-content">
+      <ion-icon name="close-circle-outline"></ion-icon>
+      <span>Close Notepad</span>
+    </div>
+  </ion-button>
+</div>
+
+<!-- VS Code -->
+<div class="app-action">
+  <ion-button
+    fill="clear"
+    (click)="openVSCode()"
+    [disabled]="isExecuting"
+  >
+    <div class="action-content">
+      <ion-icon name="code-slash-outline"></ion-icon>
+      <span>Open VS Code</span>
+    </div>
+  </ion-button>
+
+  <ion-button
+    fill="clear"
+    color="danger"
+    (click)="closeDesktopApp('vscode', 'VS Code')"
+    [disabled]="isExecuting"
+  >
+    <div class="action-content">
+      <ion-icon name="close-circle-outline"></ion-icon>
+      <span>Close VS Code</span>
+    </div>
+  </ion-button>
+</div>
 
       <ion-button
         fill="clear"

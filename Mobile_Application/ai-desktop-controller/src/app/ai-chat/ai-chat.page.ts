@@ -68,11 +68,17 @@ export class AiChatPage implements OnInit, AfterViewInit {
 
   readonly chips: string[] = [
     'Open Chrome',
+    'Open Edge',
+    'Open Firefox',
     'Open Notepad',
     'Open VS Code',
     'Open Calculator',
-    'Battery',
     'System info',
+    'CPU',
+    'Battery',
+    'Clean temp',
+    'List drives',
+    'Screenshot',
     'Help'
   ];
 
@@ -100,7 +106,7 @@ export class AiChatPage implements OnInit, AfterViewInit {
     if (this.messages.length === 0) {
       this.addMessage(
         'bot',
-        'Hi! I control your PC. Try "open Chrome", "lock pc" or "battery". Type "help" to see everything.',
+        'Hi! I can run every PC command — open/close apps, power, keyboard & mouse, files, cleanup, and system info. Type "help" to see all commands.',
         'info'
       );
     }
