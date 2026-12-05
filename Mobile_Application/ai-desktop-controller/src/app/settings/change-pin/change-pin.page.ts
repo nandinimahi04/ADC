@@ -21,7 +21,7 @@ import {
 } from 'ionicons/icons';
 
 import { SQLiteService } from '../../services/sqlite.service';
-import { hashPin } from '../../utils/pin.util';
+import { hashPin, verifyPin } from '../../utils/pin.util';
 
 type Step = 'old' | 'new' | 'confirm' | 'done';
 
@@ -181,9 +181,9 @@ export class ChangePinPage {
       return;
     }
 
-    const enteredHash = await hashPin(this.pin);
+    const check = await verifyPin(this.pin, savedHash);
 
-    if (enteredHash !== savedHash) {
+    if (!check.valid) {
 
       this.failedAttempts++;
 
@@ -213,11 +213,12 @@ export class ChangePinPage {
   private async acceptNewPin(): Promise<void> {
 
     const savedHash = await this.sqliteService.getPinHash();
-    const newHash = await hashPin(this.pin);
-
-    if (savedHash && newHash === savedHash) {
-      this.showError('New PIN must be different from your current PIN.');
-      return;
+    if (savedHash) {
+      const sameAsOld = await verifyPin(this.pin, savedHash);
+      if (sameAsOld.valid) {
+        this.showError('New PIN must be different from your current PIN.');
+        return;
+      }
     }
 
     this.newPin = this.pin;
