@@ -11,6 +11,17 @@ import {
   isYes,
   parseMessage
 } from './chat-rules';
+import {
+  AiPlanResponse,
+  describeIntent,
+  planNeedsConfirmation,
+  planToIntents
+} from './ai-plan';
+
+/** How long an AI plan waits for "yes" before it must be asked again. */
+const AI_PLAN_CONFIRM_MS = 2 * 60 * 1000;
+/** After the laptop reports AI unavailable, use rules only for this long. */
+const AI_RETRY_AFTER_MS = 60 * 1000;
 
 export type BotReplyType = 'info' | 'success' | 'error' | 'confirm';
 
@@ -77,6 +88,10 @@ export class ChatEngineService {
   /** Server-issued single-use confirmation token bound to pending[0]. */
   private pendingConfirmToken: string | undefined = undefined;
   private pendingConfirmExpiresAt = 0;
+  /** True when pending holds a whole AI plan awaiting the user's OK. */
+  private pendingIsAiPlan = false;
+  /** Rule-based only until this time (AI was unavailable). */
+  private aiUnavailableUntil = 0;
 
   constructor(
     private desktopAgent: DesktopAgentService,
@@ -96,9 +111,11 @@ export class ChatEngineService {
         const list = this.pending;
         const confirmToken = this.pendingConfirmToken;
         const expiresAt = this.pendingConfirmExpiresAt;
+        const isAiPlan = this.pendingIsAiPlan;
         this.pending = null;
         this.pendingConfirmToken = undefined;
         this.pendingConfirmExpiresAt = 0;
+        this.pendingIsAiPlan = false;
 
         if (expiresAt > 0 && Date.now() >= expiresAt) {
           return {
@@ -109,13 +126,16 @@ export class ChatEngineService {
           };
         }
 
-        return this.run(list, true, confirmToken);
+        // An approved AI plan runs like typed commands: high-risk steps
+        // still ask again and use a server-bound confirmation challenge.
+        return isAiPlan ? this.run(list, false) : this.run(list, true, confirmToken);
       }
 
       if (isNo(text)) {
         this.pending = null;
         this.pendingConfirmToken = undefined;
         this.pendingConfirmExpiresAt = 0;
+        this.pendingIsAiPlan = false;
         return { replies: [{ text: 'Okay, cancelled.', type: 'info' }] };
       }
 
@@ -123,13 +143,88 @@ export class ChatEngineService {
       this.pending = null;
       this.pendingConfirmToken = undefined;
       this.pendingConfirmExpiresAt = 0;
+      this.pendingIsAiPlan = false;
       prefix.push({ text: 'Previous action cancelled.', type: 'info' });
     } else if (isYes(text) || isNo(text)) {
       return { replies: [{ text: 'Nothing is waiting for confirmation right now.', type: 'info' }] };
     }
 
-    const result = await this.run(parseMessage(text), false);
+    const intents = parseMessage(text);
+
+    // Rule-based parser first. Only when it does not understand the message,
+    // ask the laptop's local AI (if enabled) for a plan.
+    if (intents.length === 1 && intents[0].type === 'unknown') {
+      const aiResult = await this.tryAiPlan(text);
+      if (aiResult) {
+        return { ...aiResult, replies: [...prefix, ...aiResult.replies] };
+      }
+    }
+
+    const result = await this.run(intents, false);
     return { ...result, replies: [...prefix, ...result.replies] };
+  }
+
+  // ============================================================
+  // LOCAL AI PLAN (optional)
+  // ============================================================
+
+  /**
+   * Returns null to fall back to the rule-based reply (AI off, unreachable
+   * or no usable plan). Never runs a plan that changes something without
+   * the user's "yes".
+   */
+  private async tryAiPlan(text: string): Promise<ChatResult | null> {
+    if (Date.now() < this.aiUnavailableUntil) {
+      return null;
+    }
+
+    let plan: AiPlanResponse;
+    try {
+      plan = (await this.desktopAgent.requestAiPlan(text)) as AiPlanResponse;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (/invalid plan/i.test(message)) {
+        return {
+          replies: [{ text: "The local AI suggested something I'm not allowed to run, so I ignored it. Try rephrasing, or type \"help\".", type: 'error' }]
+        };
+      }
+      this.aiUnavailableUntil = Date.now() + AI_RETRY_AFTER_MS;
+      return null;
+    }
+
+    const intents = planToIntents(plan?.steps);
+    if (!intents) {
+      return {
+        replies: [{ text: "The local AI suggested something I'm not allowed to run, so I ignored it. Try rephrasing, or type \"help\".", type: 'error' }]
+      };
+    }
+
+    const modelReply = typeof plan.reply === 'string' ? plan.reply.slice(0, 300) : '';
+    if (intents.length === 0) {
+      return modelReply ? { replies: [{ text: modelReply, type: 'info' }] } : null;
+    }
+
+    const attribution = plan.attribution ? ` (${plan.attribution})` : '';
+    const steps = intents.map((intent, i) => `${i + 1}. ${describeIntent(intent)}`).join('\n');
+
+    if (planNeedsConfirmation(intents)) {
+      this.pending = intents;
+      this.pendingConfirmToken = undefined;
+      this.pendingConfirmExpiresAt = Date.now() + AI_PLAN_CONFIRM_MS;
+      this.pendingIsAiPlan = true;
+      return {
+        replies: [{
+          text: `Local AI plan${attribution}:\n${steps}\nRun these steps on your PC? Reply "yes" or "no".`,
+          type: 'confirm'
+        }]
+      };
+    }
+
+    const result = await this.run(intents, false);
+    return {
+      ...result,
+      replies: [{ text: `Local AI plan${attribution}:\n${steps}`, type: 'info' }, ...result.replies]
+    };
   }
 
   // ============================================================
