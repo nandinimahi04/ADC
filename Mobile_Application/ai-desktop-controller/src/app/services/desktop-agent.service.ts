@@ -469,6 +469,23 @@ export class DesktopAgentService {
   }
 
   // ============================================================
+  // LOCAL AI PLANNING (optional; runs on the laptop, never in the cloud)
+  // ============================================================
+
+  /**
+   * Asks the laptop's local AI for an action plan. The agent only proposes
+   * steps; nothing is executed. Throws if AI is off/unavailable or the plan
+   * was invalid, so the caller falls back to the rule-based parser.
+   */
+  async requestAiPlan(text: string): Promise<unknown> {
+    const response = await this.authedJsonFetch('/ai/plan', {
+      method: 'POST',
+      body: JSON.stringify({ text })
+    });
+    return response.data;
+  }
+
+  // ============================================================
   // SYSTEM MAINTENANCE & LOGS
   // ============================================================
 
