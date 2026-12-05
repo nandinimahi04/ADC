@@ -103,9 +103,90 @@ function authenticateLocalOrBearer(req, res, next) {
     return authenticateRequest(req, res, next);
 }
 
+function isTlsRequest(req) {
+    return Boolean(req.socket?.encrypted);
+}
+
+/**
+ * Rejects requests that did not arrive over TLS. Used for Desktop UI
+ * hosting and local admin sessions, which must never run over plain HTTP.
+ */
+function requireTls(req, res, next) {
+    if (!isTlsRequest(req)) {
+        return res.status(403).json({
+            success: false,
+            message: 'HTTPS is required. Configure the agent TLS certificate (see README).'
+        });
+    }
+    return next();
+}
+
+function extractBearerToken(req) {
+    const authorization = req.headers.authorization;
+    if (typeof authorization !== 'string') {
+        return null;
+    }
+    const parts = authorization.trim().split(/\s+/);
+    if (parts.length !== 2 || !/^Bearer$/i.test(parts[0]) || !parts[1]) {
+        return null;
+    }
+    return parts[1].trim();
+}
+
+/**
+ * Accepts either:
+ *   - a local admin session token (Desktop UI), only from loopback over TLS, or
+ *   - a paired controller's access token (unchanged `authenticateRequest`).
+ * Requests with neither are rejected exactly as `authenticateRequest` does.
+ */
+function authenticateLocalAdminOrBearer(req, res, next) {
+    const token = extractBearerToken(req);
+
+    if (token && isLocalhostRequest(req) && isTlsRequest(req)) {
+        // Lazy require avoids a load-order cycle with services that import this module.
+        const { validateAdminSession } = require('../services/local-admin.service');
+        const adminSession = validateAdminSession(token);
+        if (adminSession.valid) {
+            req.localAdmin = true;
+            req.accessToken = token;
+            return next();
+        }
+    }
+
+    return authenticateRequest(req, res, next);
+}
+
+/**
+ * Requires a valid local admin session (loopback + TLS). Paired-phone tokens
+ * are not accepted.
+ */
+function requireLocalAdmin(req, res, next) {
+    const token = extractBearerToken(req);
+    if (!token || !isLocalhostRequest(req) || !isTlsRequest(req)) {
+        return res.status(401).json({
+            success: false,
+            message: 'Local admin session required.'
+        });
+    }
+    const { validateAdminSession } = require('../services/local-admin.service');
+    if (!validateAdminSession(token).valid) {
+        return res.status(401).json({
+            success: false,
+            message: 'Local admin session is invalid or expired.'
+        });
+    }
+    req.localAdmin = true;
+    req.accessToken = token;
+    return next();
+}
+
 module.exports = {
     authenticateRequest,
     authenticateLocalOrBearer,
+    authenticateLocalAdminOrBearer,
+    requireLocalAdmin,
     requireLocalhost,
-    isLocalhostRequest
+    requireTls,
+    isLocalhostRequest,
+    isTlsRequest
 };

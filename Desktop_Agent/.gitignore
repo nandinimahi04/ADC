@@ -20,6 +20,10 @@ desktop-agent/src/config/device-identity.json
 # DPAPI-sealed installation master key used to HMAC tokens
 desktop-agent/data/adc-master.dpapi
 
+# Single-use Desktop UI sign-in link (owner-only ACL, rotated by the agent)
+desktop-agent/data/desktop-ui-launch.json
+desktop-agent/data/desktop-ui-launch.json.tmp
+
 # TLS certificate and private key for the agent's HTTPS listener
 desktop-agent/data/tls/
 

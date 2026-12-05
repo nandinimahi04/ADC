@@ -7,7 +7,8 @@ const {
 } = require('../controllers/system.controller');
 
 const {
-    authenticateRequest
+    authenticateRequest,
+    authenticateLocalAdminOrBearer
 } = require('../middleware/auth.middleware');
 
 const {
@@ -16,6 +17,11 @@ const {
 
 const router = express.Router();
 
+// POST /system/cleanup-temp
+// Paired controller token, or a Desktop UI local admin session (loopback + HTTPS only).
+router.post('/cleanup-temp', authenticateLocalAdminOrBearer, sensitiveActionLimiter, cleanupTemp);
+
+// Every other /system route: paired controller token only (unchanged).
 router.use(authenticateRequest);
 router.use(sensitiveActionLimiter);
 
@@ -24,8 +30,5 @@ router.get('/info', getSystemInfo);
 
 // POST /system
 router.post('/', controlSystem);
-
-// POST /system/cleanup-temp
-router.post('/cleanup-temp', cleanupTemp);
 
 module.exports = router;

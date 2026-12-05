@@ -19,7 +19,7 @@ const {
 } = require('../controllers/settings.controller');
 
 const {
-    authenticateRequest
+    authenticateLocalAdminOrBearer
 } = require('../middleware/auth.middleware');
 
 const {
@@ -30,7 +30,8 @@ const { sendError } = require('../utils/http.util');
 
 const router = express.Router();
 
-router.use(authenticateRequest);
+// Paired controller token, or a Desktop UI local admin session (loopback + HTTPS only).
+router.use(authenticateLocalAdminOrBearer);
 router.use(sensitiveActionLimiter);
 
 // GET /admin/devices
